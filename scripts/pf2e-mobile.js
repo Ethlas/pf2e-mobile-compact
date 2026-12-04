@@ -2,14 +2,14 @@
  * Entry point for pf2e-mobile-compact module.
  */
 import { PF2eMobileSheet } from "./apps/mobile-sheet.js";
-import { isMobileDevice, isIOSDevice, shouldActivateMobile, getStoredRollMode, ensureSafeCanvasTokens, isMobileCanvasDisabled, setMobileCanvasDisabled, applyMobileCanvasState as optimizeCanvasForMobile } from "./utils/sheet-utils.js";
+import { isMobileDevice, isIOSDevice, isIPhoneDevice, shouldActivateMobile, getStoredRollMode, ensureSafeCanvasTokens, isMobileCanvasDisabled, setMobileCanvasDisabled, isCanvasSettingReloadSuppressed, applyMobileCanvasState as optimizeCanvasForMobile } from "./utils/sheet-utils.js";
 import { restoreChatElement } from "./apps/sheet-helpers/chat-handler.js";
 import { migrateActorPropertyRunes } from "./apps/sheet-helpers/rune-handlers.js";
 import { ensureMobileViewButton } from "./utils/view-mode.js";
 import { getTargetableToken } from "./tokens/token-adapter.js";
 import { isMobileAudioDisabled, setMobileAudioDisabled, applyMobileAudioSuppression, restoreMobileAudioPlayback, patchAudioMethods } from "./audio/mobile-audio.js";
 
-export { isMobileDevice, isIOSDevice, shouldActivateMobile, isMobileAudioDisabled, setMobileAudioDisabled, isMobileCanvasDisabled, setMobileCanvasDisabled, optimizeCanvasForMobile };
+export { isMobileDevice, isIOSDevice, isIPhoneDevice, shouldActivateMobile, isMobileAudioDisabled, setMobileAudioDisabled, isMobileCanvasDisabled, setMobileCanvasDisabled, optimizeCanvasForMobile };
 
 /**
  * Injects or updates the viewport meta tag with `viewport-fit=cover` (for iPhone Notch / Dynamic Island
@@ -125,7 +125,7 @@ export function resumeCanvasFromMobile() {
     }
   } catch {}
 
-  if (!canvas?.app) return;
+  if (!canvas?.app || canvas.app._isSafeAppShim) return;
   try {
     if (canvas.app.stage) {
       canvas.app.stage.renderable = true;
@@ -502,6 +502,24 @@ export function syncStylesheetState(activeSheet = null) {
   });
 }
 
+/**
+ * Intercepts `game.settings.get("core", "noCanvas")` in memory so Foundry skips WebGL
+ * `Game#initializeCanvas()` whenever mobile mode is active and `isMobileCanvasDisabled()`
+ * is true (including always on iPhone), without writing `core.noCanvas` to `localStorage`.
+ */
+export function patchCoreNoCanvasSetting() {
+  if (typeof game === "undefined" || !game?.settings || typeof game.settings.get !== "function") return;
+  if (game.settings._pf2eMobileNoCanvasPatched) return;
+  const origGet = game.settings.get.bind(game.settings);
+  game.settings.get = function (namespace, key, ...args) {
+    if (namespace === "core" && key === "noCanvas" && shouldActivateMobile() && isMobileCanvasDisabled()) {
+      return true;
+    }
+    return origGet(namespace, key, ...args);
+  };
+  game.settings._pf2eMobileNoCanvasPatched = true;
+}
+
 Hooks.once("init", async () => {
   console.log("PF2e Mobile Compact | Initializing module");
 
@@ -531,23 +549,27 @@ Hooks.once("init", async () => {
     default: true
   });
 
-  // Client Setting: Disable Canvas on Mobile (Persistent Battery Saver option, defaults to false so canvas stays enabled)
-  let initialDisableCanvas = false;
-  try {
-    initialDisableCanvas = localStorage.getItem("pf2e-mobile-compact.disableCanvas") === "true";
-  } catch {}
+  // Client Setting: Disable Canvas on Mobile (Always true on iPhone; defaults to false on other mobile devices)
+  const isIPhone = isIPhoneDevice();
+  let initialDisableCanvas = isIPhone;
+  if (!isIPhone) {
+    try {
+      initialDisableCanvas = localStorage.getItem("pf2e-mobile-compact.disableCanvas") === "true";
+    } catch {}
+  }
   game.settings.register("pf2e-mobile-compact", "disableCanvas", {
     name: "Disable Canvas on Mobile (Battery Saver)",
-    hint: "When enabled, tells Foundry to skip initializing the WebGL canvas stage on mobile devices (CONFIG.Canvas.disabled = true) to save battery and memory. Leave unchecked to keep the canvas active.",
+    hint: "When enabled, tells Foundry to skip initializing the WebGL canvas stage on mobile devices to save battery and memory. Always enabled on iPhone devices for WebKit stability.",
     scope: "client",
-    config: true,
+    config: !isIPhone,
     type: Boolean,
     default: initialDisableCanvas,
     onChange: (val) => {
+      const effectiveVal = isIPhoneDevice() ? true : Boolean(val);
       try {
-        localStorage.setItem("pf2e-mobile-compact.disableCanvas", val ? "true" : "false");
+        localStorage.setItem("pf2e-mobile-compact.disableCanvas", effectiveVal ? "true" : "false");
       } catch {}
-      if (shouldActivateMobile()) {
+      if (shouldActivateMobile() && !isCanvasSettingReloadSuppressed() && !isIPhoneDevice()) {
         window.location.reload();
       }
     }
@@ -592,6 +614,9 @@ Hooks.once("init", async () => {
     },
     default: "digital"
   });
+
+  // Enforce core.noCanvas in memory before Foundry initializes the canvas, keeping desktop localStorage clean
+  patchCoreNoCanvasSetting();
 
   // Ensure stylesheet element exists and is strictly dormant on desktop sessions
   syncStylesheetState();

@@ -1,4 +1,4 @@
-import { clamp, isIOSDevice, isMobileCanvasDisabled, setMobileCanvasDisabled, getStoredRollMode, setStoredRollMode, getDiceEntryMethod, setDiceEntryMethod } from "../../utils/sheet-utils.js";
+import { clamp, isIOSDevice, isIPhoneDevice, isMobileCanvasDisabled, setMobileCanvasDisabled, getStoredRollMode, setStoredRollMode, getDiceEntryMethod, setDiceEntryMethod } from "../../utils/sheet-utils.js";
 import { isMobileAudioDisabled, setMobileAudioDisabled } from "../../audio/mobile-audio.js";
 import { PhysicalDiceManager } from "../../rolls/physical-dice-interceptor.js";
 import { setTargetToken } from "../../tokens/token-adapter.js";
@@ -415,6 +415,10 @@ export async function onToggleEntryMethod(sheet, event, target) {
  */
 export async function onToggleCanvasMode(sheet, event, target) {
   closeHeaderMenu(sheet);
+  if (isIPhoneDevice()) {
+    ui.notifications?.info?.("Canvas is disabled on iPhone for WebKit stability.");
+    return;
+  }
   const currentlyDisabled = isMobileCanvasDisabled();
   const nextDisabled = !currentlyDisabled;
   const dialogTitle = nextDisabled ? "Disable Canvas (Battery Saver)?" : "Enable Canvas?";
@@ -446,7 +450,7 @@ export async function onToggleCanvasMode(sheet, event, target) {
 
   if (!confirmed) return;
 
-  await setMobileCanvasDisabled(nextDisabled);
+  await setMobileCanvasDisabled(nextDisabled, { suppressOnChangeReload: true });
   if (nextDisabled) {
     ui.notifications?.info?.("Canvas Disabled (Battery Saver). Reloading to unload WebGL stage...");
   } else {

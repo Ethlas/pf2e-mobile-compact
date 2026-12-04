@@ -11,6 +11,11 @@ body.pf2e-mobile-active #board-container {
   pointer-events: none !important;
   visibility: visible !important;
 }
+body.pf2e-mobile-active.pf2e-canvas-disabled #board,
+body.pf2e-mobile-active.pf2e-canvas-disabled canvas#board,
+body.pf2e-mobile-active.pf2e-canvas-disabled #board-container {
+  display: none !important;
+}
 body.pf2e-mobile-active #sidebar,
 body.pf2e-mobile-active #navigation,
 body.pf2e-mobile-active #controls,

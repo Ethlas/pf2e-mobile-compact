@@ -6,6 +6,11 @@ All notable changes and technical implementation milestones for **PF2e Mobile Sh
 
 ## [Unreleased]
 
+- **Always disable the WebGL canvas on iPhone and prevent canvas toggle errors (Issue #76, `scripts/utils/sheet-utils.js`, `scripts/pf2e-mobile.js`, `scripts/apps/sheet-helpers/context-header.js`, `scripts/apps/sheet-helpers/header-handlers.js`, `templates/parts/header.hbs`, `styles/pf2e-mobile.css`)**:
+  - Added `isIPhoneDevice()` (handling `iPhone`/`iPod` UAs as well as iPhone Safari "Request Desktop Website" mode via `shortSide < 600`) and updated `isMobileCanvasDisabled()` and `setMobileCanvasDisabled()` to always keep the canvas disabled on iPhone devices.
+  - Added `patchCoreNoCanvasSetting()` to enforce `game.settings.get("core", "noCanvas") === true` in memory whenever mobile mode is active with canvas disabled (without writing `core.noCanvas` to `localStorage`), and updated `isCanvasPendingInitialization()` to install `canvas.tokens` / `canvas.app` shims during startup when mobile canvas is disabled.
+  - Hidden the header cog menu canvas toggle (`canToggleCanvas`) and Foundry module `disableCanvas` setting on iPhone, guarded `onToggleCanvasMode` against iPhone toggles, eliminated the double `window.location.reload()` race on non-iPhone canvas toggles, and hid `#board` / `canvas#board` with `display: none !important` when `pf2e-canvas-disabled` is active.
+
 - **Alternate weapon usages, versatile/double-barrel toggles, modular auxiliary options, and ranged weapon ammunition (Issues #59 & #60, `scripts/apps/sheet-helpers/strike-handlers.js`, `scripts/apps/sheet-helpers/context-actions.js`, `scripts/apps/sheet-helpers/actions-handlers.js`, `scripts/apps/mobile-sheet.js`, `templates/parts/actions/strike-card.hbs`, `templates/parts/actions.hbs`, `styles/pf2e-mobile.css`)**:
   - Extracted strike context preparation and weapon strike handlers into `scripts/apps/sheet-helpers/strike-handlers.js` (mirroring `elemental-blast-handlers.js`) and extracted `templates/parts/actions/strike-card.hbs` (mirroring `elemental-blast-card.hbs`).
   - Added `strike.altUsages` attack, damage, critical, and trait toggle rows on strike cards (supporting thrown weapons, combination firearms/melee modes, and area/auto-fire), routing `data-alt-usage` through `resolveStrike` and omitting melee flanking roll options on ranged/thrown attacks.
