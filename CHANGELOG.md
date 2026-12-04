@@ -6,6 +6,13 @@ All notable changes and technical implementation milestones for **PF2e Mobile Sh
 
 ## [Unreleased]
 
+- **Apply spell effects on cast & tap-to-apply effects in mobile chat (Issue #78, `scripts/apps/sheet-helpers/spell-effects.js`, `scripts/apps/sheet-helpers/spells-handlers.js`, `scripts/apps/sheet-helpers/activations-handlers.js`, `scripts/apps/sheet-helpers/chat-handler.js`, `scripts/pf2e-mobile.js`, `module.json`)**:
+  - Added `spell-effects.js` to extract cast-time PF2e `effect` references from beneficial spells (skipping offensive save/attack spells and secondary `-immunity` effects such as `Effect: Shield Immunity`).
+  - **Self / Aura spells** (such as *Bless*, which carries an `Aura` rule element, and *Shield* / *Sure Strike*) now apply directly to the caster without opening a target picker.
+  - **Ally area/emanation buffs** (such as *Courageous Anthem* on Fiddler, 60-ft emanation) automatically find all allies in range via `collectSceneCandidateTokens` and pre-check them in a touch-friendly recipient confirmation dialog (`Cast & Apply` / `Cast Only` / `Cancel`), refreshing existing matching effects without overwriting combat targets.
+  - Enabled `"socket": true` in `module.json` and registered `registerSpellEffectSocket()` so non-GM casters can apply ally effects to unowned party members when an active GM is connected.
+  - Intercepted clicks on effect and condition links (`a.content-link[data-uuid]`) inside mobile chat (`chat-handler.js`) to prompt whether to apply the effect/condition to the active character (preserving chat message cast rank and origin context, with a **View** button to inspect the item sheet).
+
 - **Alternate weapon usages, versatile/double-barrel toggles, modular auxiliary options, and ranged weapon ammunition (Issues #59 & #60, `scripts/apps/sheet-helpers/strike-handlers.js`, `scripts/apps/sheet-helpers/context-actions.js`, `scripts/apps/sheet-helpers/actions-handlers.js`, `scripts/apps/mobile-sheet.js`, `templates/parts/actions/strike-card.hbs`, `templates/parts/actions.hbs`, `styles/pf2e-mobile.css`)**:
   - Extracted strike context preparation and weapon strike handlers into `scripts/apps/sheet-helpers/strike-handlers.js` (mirroring `elemental-blast-handlers.js`) and extracted `templates/parts/actions/strike-card.hbs` (mirroring `elemental-blast-card.hbs`).
   - Added `strike.altUsages` attack, damage, critical, and trait toggle rows on strike cards (supporting thrown weapons, combination firearms/melee modes, and area/auto-fire), routing `data-alt-usage` through `resolveStrike` and omitting melee flanking roll options on ranged/thrown attacks.

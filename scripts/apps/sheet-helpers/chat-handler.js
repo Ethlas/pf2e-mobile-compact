@@ -1,10 +1,14 @@
 import { shouldActivateMobile } from "../../utils/sheet-utils.js";
+import { isChatEffectLinkElement, handleChatEffectLinkClick } from "./spell-effects.js";
 
 /** @type {HTMLElement|null} */
 let originalParent = null;
 
 /** @type {Node|null} */
 let originalNextSibling = null;
+
+/** @type {object|null} */
+let activeMobileSheet = null;
 
 /**
  * Docks Foundry's ui.chat.element into the mobile sheet's chat mount point.
@@ -14,6 +18,7 @@ let originalNextSibling = null;
 export function dockChatElement(sheet) {
   try {
     if (!shouldActivateMobile()) return;
+    activeMobileSheet = sheet;
 
     const mount = sheet.element?.querySelector(".mobile-chat-mount");
     const chatEl = globalThis.ui?.chat?.element?.[0] ?? globalThis.ui?.chat?.element ?? document.getElementById("chat");
@@ -36,11 +41,20 @@ export function dockChatElement(sheet) {
 
     if (!chatEl._pf2eMobileDamageCapture) {
       chatEl.addEventListener("click", (event) => {
+        if (!shouldActivateMobile()) return;
+        const effectLink = event.target?.closest?.("a.content-link[data-uuid]");
+        if (effectLink && isChatEffectLinkElement(effectLink)) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation?.();
+          handleChatEffectLinkClick(effectLink, activeMobileSheet);
+          return;
+        }
         const btn = event.target?.closest?.("button[data-action]");
         if (btn) {
           const action = btn.dataset.action;
           if (["apply-damage", "half-damage", "double-damage", "triple-damage", "apply-healing", "shield-block"].includes(action)) {
-            sheet._ensureTokenControlled();
+            activeMobileSheet?._ensureTokenControlled?.();
           }
         }
       }, { capture: true });

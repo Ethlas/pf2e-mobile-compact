@@ -3499,6 +3499,444 @@ try {
   logFail(`Alternate weapon usages & ammunition verification threw an error: ${err.stack || err.message}`);
 }
 
+// 6.18 Spell Effect Application, Ally-in-Range Pre-Selection & Chat Effect Tap (Issue #78)
+console.log("\n--- 6.18 Spell Effect Application & Mobile Chat Tap Verification ---");
+try {
+  const {
+    resolveCastSpellEffects,
+    classifySpellEffectTargeting,
+    findAlliesInRange,
+    applySpellEffectToActors,
+    registerSpellEffectSocket,
+    isChatEffectLinkElement,
+    handleChatEffectLinkClick,
+    SPELL_EFFECT_SOCKET_EVENT
+  } = await import("./apps/sheet-helpers/spell-effects.js");
+  const { onCastSpell } = await import("./apps/sheet-helpers/spells-handlers.js");
+  const { dockChatElement } = await import("./apps/sheet-helpers/chat-handler.js");
+
+  const prevFromUuid618 = globalThis.fromUuid;
+  const prevFromUuidSync618 = globalThis.fromUuidSync;
+  const prevGame618 = globalThis.game;
+  const prevCanvas618 = globalThis.canvas;
+  const prevDialogV2618 = globalThis.foundry?.applications?.api?.DialogV2;
+  const prevUi618 = globalThis.ui;
+  const prevDoc618 = globalThis.document;
+
+  try {
+    const effectDocs = new Map([
+      ["Compendium.pf2e.spell-effects.Item.beReeFroAx24hj83", {
+        uuid: "Compendium.pf2e.spell-effects.Item.beReeFroAx24hj83",
+        name: "Spell Effect: Courageous Anthem",
+        type: "effect",
+        slug: "spell-effect-courageous-anthem",
+        system: { slug: "spell-effect-courageous-anthem", level: { value: 1 }, rules: [{ key: "FlatModifier" }] },
+        toObject() { return JSON.parse(JSON.stringify({ name: this.name, type: this.type, system: this.system })); }
+      }],
+      ["Compendium.pf2e.spell-effects.Item.Gqy7K6FnbLtwGpud", {
+        uuid: "Compendium.pf2e.spell-effects.Item.Gqy7K6FnbLtwGpud",
+        name: "Spell Effect: Bless",
+        type: "effect",
+        slug: "spell-effect-bless",
+        system: { slug: "spell-effect-bless", level: { value: 1 }, rules: [{ key: "Aura", radius: "5 + @item.badge.value * 10" }, { key: "FlatModifier" }] },
+        toObject() { return JSON.parse(JSON.stringify({ name: this.name, type: this.type, system: this.system })); }
+      }],
+      ["Compendium.pf2e.spell-effects.Item.Jemq5UknGdMO7b73", {
+        uuid: "Compendium.pf2e.spell-effects.Item.Jemq5UknGdMO7b73",
+        name: "Spell Effect: Shield",
+        type: "effect",
+        slug: "spell-effect-shield",
+        system: { slug: "spell-effect-shield", level: { value: 1 }, rules: [{ key: "RollOption" }] },
+        toObject() { return JSON.parse(JSON.stringify({ name: this.name, type: this.type, system: this.system })); }
+      }],
+      ["Compendium.pf2e.spell-effects.Item.QF6RDlCoTvkVHRo4", {
+        uuid: "Compendium.pf2e.spell-effects.Item.QF6RDlCoTvkVHRo4",
+        name: "Effect: Shield Immunity",
+        type: "effect",
+        slug: "effect-shield-immunity",
+        system: { slug: "effect-shield-immunity", level: { value: 1 }, rules: [] },
+        toObject() { return JSON.parse(JSON.stringify({ name: this.name, type: this.type, system: this.system })); }
+      }],
+      ["Compendium.pf2e.spell-effects.Item.l9HRQggofFGIxEse", {
+        uuid: "Compendium.pf2e.spell-effects.Item.l9HRQggofFGIxEse",
+        name: "Spell Effect: Heroism",
+        type: "effect",
+        slug: "spell-effect-heroism",
+        system: { slug: "spell-effect-heroism", level: { value: 3 }, rules: [{ key: "FlatModifier" }] },
+        toObject() { return JSON.parse(JSON.stringify({ name: this.name, type: this.type, system: this.system })); }
+      }],
+      ["Compendium.pf2e.conditionitems.Item.TBSHQspnbcqxsmjL", {
+        uuid: "Compendium.pf2e.conditionitems.Item.TBSHQspnbcqxsmjL",
+        name: "Frightened",
+        type: "condition",
+        slug: "frightened",
+        system: { slug: "frightened" }
+      }]
+    ]);
+
+    globalThis.fromUuid = async (u) => effectDocs.get(u) ?? null;
+    globalThis.fromUuidSync = (u) => effectDocs.get(u) ?? null;
+
+    const makeActor = ({ id, name, isOwner = true, existingEffects = [] }) => {
+      const created = [];
+      const deleted = [];
+      const increasedConditions = [];
+      const effectsList = existingEffects.map(e => ({
+        ...e,
+        delete: async () => { deleted.push(e.id || e.name); }
+      }));
+      return {
+        id,
+        uuid: `Actor.${id}`,
+        name,
+        type: "character",
+        isOwner,
+        hasPlayerOwner: true,
+        itemTypes: { effect: effectsList },
+        items: { filter: (fn) => effectsList.filter(fn) },
+        created,
+        deleted,
+        increasedConditions,
+        hasCondition: () => false,
+        testUserPermission: () => isOwner,
+        getActiveTokens: () => [],
+        createEmbeddedDocuments: async (_type, items) => { created.push(...items); return items; },
+        increaseCondition: async (slug) => { increasedConditions.push(slug); }
+      };
+    };
+
+    const fiddlerActor = makeActor({
+      id: "actor-fiddler",
+      name: "Fiddler",
+      isOwner: true,
+      existingEffects: [{ id: "old-anthem", name: "Spell Effect: Courageous Anthem", slug: "spell-effect-courageous-anthem", sourceId: "Compendium.pf2e.spell-effects.Item.beReeFroAx24hj83" }]
+    });
+    const allyNearActor = makeActor({ id: "actor-near", name: "Valeros", isOwner: true });
+    const allyRemoteActor = makeActor({ id: "actor-remote", name: "Kyra", isOwner: false });
+    const allyFarActor = makeActor({ id: "actor-far", name: "Ezren", isOwner: true });
+    const enemyActor = makeActor({ id: "actor-enemy", name: "Goblin", isOwner: false });
+    enemyActor.hasPlayerOwner = false;
+
+    effectDocs.set("Actor.actor-fiddler", fiddlerActor);
+    effectDocs.set("Actor.actor-remote", allyRemoteActor);
+
+    const mockGrid618 = {
+      size: 100,
+      distance: 5,
+      measurePath([a, b]) {
+        const dx = Math.abs((b.x ?? 0) - (a.x ?? 0)) / 100;
+        const dy = Math.abs((b.y ?? 0) - (a.y ?? 0)) / 100;
+        return { distance: Math.max(dx, dy) * 5 };
+      }
+    };
+    const sceneTokens618 = [
+      { id: "tok-fiddler", name: "Fiddler", actorId: "actor-fiddler", actor: fiddlerActor, disposition: 1, x: 0, y: 0, width: 1, height: 1, hidden: false },
+      { id: "tok-near", name: "Valeros", actorId: "actor-near", actor: allyNearActor, disposition: 1, x: 400, y: 0, width: 1, height: 1, hidden: false },
+      { id: "tok-remote", name: "Kyra", actorId: "actor-remote", actor: allyRemoteActor, disposition: 1, x: 1200, y: 0, width: 1, height: 1, hidden: false },
+      { id: "tok-far", name: "Ezren", actorId: "actor-far", actor: allyFarActor, disposition: 1, x: 1600, y: 0, width: 1, height: 1, hidden: false },
+      { id: "tok-enemy", name: "Goblin", actorId: "actor-enemy", actor: enemyActor, disposition: -1, x: 200, y: 0, width: 1, height: 1, hidden: false }
+    ];
+    for (const t of sceneTokens618) {
+      t.document = t;
+      t.uuid = `Scene.s1.Token.${t.id}`;
+      t._source = { x: t.x, y: t.y, width: 1, height: 1, elevation: 0 };
+    }
+    const scene618 = {
+      id: "s1",
+      grid: mockGrid618,
+      tokens: {
+        contents: sceneTokens618,
+        get: (id) => sceneTokens618.find(t => t.id === id) ?? null,
+        find: (fn) => sceneTokens618.find(fn) ?? null
+      }
+    };
+
+    globalThis.canvas = { scene: scene618, grid: mockGrid618, ready: false, tokens: { placeables: [], controlled: [], get: () => null } };
+
+    const socketHandlers = [];
+    const socketEmits = [];
+    let currentUserObj = { id: "player1", isGM: false, character: fiddlerActor, targets: new Set() };
+    const gmUserObj = { id: "gm1", isGM: true, active: true };
+    const usersMap = new Map([["player1", currentUserObj], ["gm1", gmUserObj]]);
+
+    globalThis.game = {
+      ...prevGame618,
+      user: currentUserObj,
+      users: {
+        activeGM: gmUserObj,
+        contents: [currentUserObj, gmUserObj],
+        get: (id) => usersMap.get(id) ?? null,
+        some: (fn) => [currentUserObj, gmUserObj].some(fn)
+      },
+      scenes: { current: scene618, viewed: scene618, active: scene618 },
+      time: { worldTime: 1234 },
+      combat: { combatant: { initiative: 18 } },
+      messages: new Map([["msg-chat-1", { flags: { pf2e: { casting: { level: 5 }, origin: { actor: "Actor.actor-fiddler", uuid: "Actor.actor-fiddler.Item.anthem" } } } }]]),
+      settings: { settings: new Map([["pf2e-mobile-compact.mobileActivationMode", {}]]), register: () => {}, get: (_m, k) => k === "mobileActivationMode" ? "always" : undefined },
+      socket: {
+        on: (_ev, fn) => socketHandlers.push(fn),
+        emit: async (ev, payload) => {
+          socketEmits.push({ ev, payload });
+          if (ev === SPELL_EFFECT_SOCKET_EVENT && payload.action === "applySpellEffect") {
+            const savedUser = globalThis.game.user;
+            globalThis.game.user = gmUserObj;
+            try {
+              for (const h of socketHandlers) await h(payload);
+            } finally {
+              globalThis.game.user = savedUser;
+            }
+          } else if (ev === SPELL_EFFECT_SOCKET_EVENT && payload.action === "applySpellEffectResult") {
+            for (const h of socketHandlers) await h(payload);
+          }
+        }
+      }
+    };
+    registerSpellEffectSocket();
+
+    const courageousAnthemSpell = {
+      id: "anthem",
+      uuid: "Actor.actor-fiddler.Item.anthem",
+      name: "Courageous Anthem",
+      rank: 5,
+      isCantrip: true,
+      system: {
+        level: { value: 1 },
+        range: { value: "" },
+        area: { type: "emanation", value: 60 },
+        target: { value: "" },
+        traits: { value: ["bard", "cantrip", "composition"] },
+        description: { value: "<p>You and all allies in the area gain +1.</p><p>@UUID[Compendium.pf2e.spell-effects.Item.beReeFroAx24hj83]{Spell Effect: Courageous Anthem}</p>" }
+      }
+    };
+    const blessSpell = {
+      id: "bless",
+      uuid: "Actor.actor-fiddler.Item.bless",
+      name: "Bless",
+      rank: 1,
+      system: {
+        level: { value: 1 },
+        range: { value: "" },
+        area: { type: "emanation", value: 15 },
+        target: { value: "you and allies in the area" },
+        traits: { value: ["aura", "concentrate", "manipulate"] },
+        description: { value: "<p>@UUID[Compendium.pf2e.spell-effects.Item.Gqy7K6FnbLtwGpud]{Spell Effect: Bless}</p>" }
+      }
+    };
+    const shieldSpell = {
+      id: "shield",
+      name: "Shield",
+      rank: 1,
+      isCantrip: true,
+      system: {
+        level: { value: 1 },
+        range: { value: "" },
+        target: { value: "" },
+        traits: { value: ["cantrip", "force"] },
+        description: { value: "<p>@UUID[Compendium.pf2e.spell-effects.Item.Jemq5UknGdMO7b73]{Spell Effect: Shield} ... @UUID[Compendium.pf2e.spell-effects.Item.QF6RDlCoTvkVHRo4]{Effect: Shield Immunity}</p>" }
+      }
+    };
+    const heroismSpell = {
+      id: "heroism",
+      name: "Heroism",
+      rank: 3,
+      system: {
+        level: { value: 3 },
+        range: { value: "touch" },
+        target: { value: "1 creature" },
+        traits: { value: ["concentrate", "manipulate"] },
+        description: { value: "<p>@UUID[Compendium.pf2e.spell-effects.Item.l9HRQggofFGIxEse]{Spell Effect: Heroism}</p>" }
+      }
+    };
+    const sootheSpell = {
+      id: "soothe",
+      name: "Soothe",
+      rank: 1,
+      system: {
+        level: { value: 1 },
+        range: { value: "30 feet" },
+        target: { value: "1 willing creature" },
+        traits: { value: ["healing"] },
+        description: { value: "<p>@UUID[Compendium.pf2e.spell-effects.Item.beReeFroAx24hj83]</p>" }
+      }
+    };
+    const fearSpell = {
+      id: "fear",
+      name: "Fear",
+      rank: 1,
+      system: {
+        level: { value: 1 },
+        range: { value: "30 feet" },
+        target: { value: "1 creature" },
+        defense: { save: { basic: false, statistic: "will" } },
+        traits: { value: ["emotion", "fear"] },
+        description: { value: "<p>@UUID[Compendium.pf2e.spell-effects.Item.beReeFroAx24hj83]</p>" }
+      }
+    };
+
+    const caEffects = await resolveCastSpellEffects(courageousAnthemSpell, 5);
+    const blessEffects = await resolveCastSpellEffects(blessSpell, 1);
+    const shieldEffects = await resolveCastSpellEffects(shieldSpell, 1);
+    const fearEffects = await resolveCastSpellEffects(fearSpell, 1);
+
+    const caClass = classifySpellEffectTargeting(courageousAnthemSpell, caEffects[0], 5, fiddlerActor);
+    const blessClass = classifySpellEffectTargeting(blessSpell, blessEffects[0], 1, fiddlerActor);
+    const shieldClass = classifySpellEffectTargeting(shieldSpell, shieldEffects[0], 1, fiddlerActor);
+    const heroClass = classifySpellEffectTargeting(heroismSpell, { hasAura: false }, 3, fiddlerActor);
+    const sootheClass = classifySpellEffectTargeting(sootheSpell, { hasAura: false }, 1, fiddlerActor);
+
+    const { inRangeIds } = findAlliesInRange(fiddlerActor, { rangeFeet: 60, includesSelf: true });
+
+    if (
+      caEffects.length !== 1 || caEffects[0].hasAura !== false ||
+      blessEffects.length !== 1 || blessEffects[0].hasAura !== true ||
+      shieldEffects.length !== 1 || shieldEffects[0].slug !== "spell-effect-shield" ||
+      fearEffects.length !== 0 ||
+      caClass.mode !== "allies-multi" || caClass.rangeFeet !== 60 || caClass.includesSelf !== true ||
+      blessClass.mode !== "self" || shieldClass.mode !== "self" ||
+      heroClass.mode !== "single-target" || heroClass.rangeFeet !== 5 ||
+      sootheClass.mode !== "single-target" || sootheClass.rangeFeet !== 30 || sootheClass.isAllySpell !== true ||
+      !inRangeIds.has("tok-fiddler") || !inRangeIds.has("tok-near") || !inRangeIds.has("tok-remote") ||
+      inRangeIds.has("tok-far") || inRangeIds.has("tok-enemy")
+    ) {
+      logFail(`[Spell Effects Classification] Failed: ca=${caClass.mode}/${caClass.rangeFeet}, bless=${blessClass.mode}, shield=${shieldEffects.map(s => s.slug)}, fear=${fearEffects.length}, inRange=${JSON.stringify(Array.from(inRangeIds))}`);
+    } else {
+      logPass("[Spell Effects Classification] Courageous Anthem (60ft allies), Bless (self Aura), Shield (excludes Immunity), Fear (save skipped), and range/ally filtering verified.");
+    }
+
+    // Test onCastSpell: Bless applies directly to self without DialogV2; Courageous Anthem prompts with pre-checked allies and relays unowned Kyra via GM socket
+    let dialogWaitCalls = 0;
+    let lastDialogContent = "";
+    const uiNotifications618 = [];
+    globalThis.ui = { notifications: { info: (m) => uiNotifications618.push(m), warn: (m) => uiNotifications618.push(m) } };
+    globalThis.foundry.applications.api.DialogV2 = {
+      wait: async (cfg) => {
+        dialogWaitCalls++;
+        lastDialogContent = cfg.content ?? "";
+        const applyBtn = cfg.buttons?.find(b => b.action === "apply");
+        if (applyBtn?.callback) {
+          const mockEl = {
+            querySelector: () => null,
+            querySelectorAll: (sel) => sel === ".spell-effect-checkbox:checked"
+              ? [{ value: "tok-fiddler" }, { value: "tok-near" }, { value: "tok-remote" }]
+              : []
+          };
+          return applyBtn.callback(null, null, { element: mockEl });
+        }
+        return "apply";
+      }
+    };
+
+    const castCalls618 = [];
+    const renderCalls618 = [];
+    const mockEntry618 = {
+      id: "bard-entry",
+      spells: new Map([["anthem", courageousAnthemSpell], ["bless", blessSpell]]),
+      cast: async (s, opts) => { castCalls618.push({ name: s.name, opts }); }
+    };
+    fiddlerActor.spellcasting = {
+      get: () => mockEntry618,
+      collections: new Map([["bard-entry", mockEntry618.spells]])
+    };
+    const mockSheet618 = {
+      actor: fiddlerActor,
+      rollMode: "digital",
+      render: (opts) => renderCalls618.push(opts)
+    };
+    const makeCastBtn = (itemId, rank) => ({
+      dataset: { itemId, entryId: "bard-entry", rank: String(rank) },
+      classList: { contains: () => false },
+      closest: () => null,
+      getAttribute: () => ""
+    });
+
+    await onCastSpell(mockSheet618, {}, makeCastBtn("bless", 1));
+    const dialogCallsAfterBless = dialogWaitCalls;
+    const blessAppliedToSelf = fiddlerActor.created.some(i => i.name === "Spell Effect: Bless" && i.system?.context?.target?.actor === "Actor.actor-fiddler");
+
+    await onCastSpell(mockSheet618, {}, makeCastBtn("anthem", 5));
+    const anthemRefreshedSelf = fiddlerActor.deleted.includes("old-anthem") &&
+      fiddlerActor.created.some(i => i.name === "Spell Effect: Courageous Anthem" && i.system?.level?.value === 5 && i.system?.context?.origin?.actor === "Actor.actor-fiddler");
+    const anthemAppliedNear = allyNearActor.created.some(i => i.name === "Spell Effect: Courageous Anthem" && i.system?.level?.value === 5);
+    const anthemAppliedRemoteViaSocket = allyRemoteActor.created.some(i => i.name === "Spell Effect: Courageous Anthem" && i.system?.level?.value === 5);
+    const socketRelayed = socketEmits.some(e => e.ev === SPELL_EFFECT_SOCKET_EVENT && e.payload?.action === "applySpellEffect");
+    const farWasPreChecked = lastDialogContent.includes('value="tok-far"') && !/value="tok-far"[^>]*checked/.test(lastDialogContent);
+    const nearWasPreChecked = /value="tok-near"[\s\S]{0,80}checked/.test(lastDialogContent);
+
+    // Test mobile chat effect link interception & tap-to-apply prompt
+    let chatClickPrevented = false;
+    const mockEffectLink = {
+      dataset: { uuid: "Compendium.pf2e.spell-effects.Item.beReeFroAx24hj83", pack: "pf2e.spell-effects" },
+      textContent: "Spell Effect: Courageous Anthem",
+      closest: (sel) => sel === "[data-message-id]" ? { dataset: { messageId: "msg-chat-1" } } : (sel === "a.content-link[data-uuid]" ? mockEffectLink : null)
+    };
+    const mockCondLink = {
+      dataset: { uuid: "Compendium.pf2e.conditionitems.Item.TBSHQspnbcqxsmjL", pack: "pf2e.conditionitems" },
+      textContent: "Frightened 1",
+      closest: () => null
+    };
+    const chatListeners = [];
+    const mockChatEl = {
+      parentElement: null,
+      addEventListener: (ev, fn) => { if (ev === "click") chatListeners.push(fn); }
+    };
+    const mockMount = { contains: () => false, appendChild: () => {}, addEventListener: () => {} };
+    globalThis.document = {
+      getElementById: () => null,
+      querySelector: () => null
+    };
+    globalThis.ui = {
+      ...globalThis.ui,
+      chat: { element: mockChatEl }
+    };
+    dockChatElement({ element: { querySelector: () => mockMount }, actor: allyNearActor, render: (opts) => renderCalls618.push(opts) });
+    const prevCreatedNear = allyNearActor.created.length;
+    await handleChatEffectLinkClick(mockEffectLink, { actor: allyNearActor, render: (opts) => renderCalls618.push(opts) });
+    await handleChatEffectLinkClick(mockCondLink, { actor: allyNearActor, render: (opts) => renderCalls618.push(opts) });
+    if (chatListeners.length > 0) {
+      chatListeners[0]({
+        target: mockEffectLink,
+        preventDefault: () => { chatClickPrevented = true; },
+        stopPropagation: () => {},
+        stopImmediatePropagation: () => {}
+      });
+    }
+
+    if (
+      dialogCallsAfterBless !== 0 ||
+      !blessAppliedToSelf ||
+      dialogWaitCalls < 3 ||
+      !nearWasPreChecked ||
+      !farWasPreChecked ||
+      !anthemRefreshedSelf ||
+      !anthemAppliedNear ||
+      !anthemAppliedRemoteViaSocket ||
+      !socketRelayed ||
+      !isChatEffectLinkElement(mockEffectLink) ||
+      !isChatEffectLinkElement(mockCondLink) ||
+      allyNearActor.created.length <= prevCreatedNear ||
+      !allyNearActor.increasedConditions.includes("frightened") ||
+      !chatClickPrevented ||
+      !renderCalls618.some(r => r?.parts?.includes("header"))
+    ) {
+      logFail(`[Spell Effects Cast & Chat Tap] Failed: blessDialogs=${dialogCallsAfterBless}, blessSelf=${blessAppliedToSelf}, anthemSelf=${anthemRefreshedSelf}, near=${anthemAppliedNear}, remote=${anthemAppliedRemoteViaSocket}, socket=${socketRelayed}, preCheck=(near:${nearWasPreChecked},farUnchecked:${farWasPreChecked}), chatPrevented=${chatClickPrevented}, cond=${JSON.stringify(allyNearActor.increasedConditions)}`);
+    } else {
+      logPass("[Spell Effects Cast & Chat Tap] Bless applies directly to self; Courageous Anthem pre-checks allies in 60ft, refreshes existing effects, relays unowned allies via GM socket, and mobile chat links prompt to apply effects/conditions.");
+    }
+  } finally {
+    globalThis.fromUuid = prevFromUuid618;
+    globalThis.fromUuidSync = prevFromUuidSync618;
+    globalThis.game = prevGame618;
+    globalThis.canvas = prevCanvas618;
+    if (globalThis.foundry?.applications?.api) {
+      globalThis.foundry.applications.api.DialogV2 = prevDialogV2618;
+    }
+    globalThis.ui = prevUi618;
+    globalThis.document = prevDoc618;
+  }
+} catch (err) {
+  logFail(`Spell effect application & chat tap verification threw an error: ${err.stack || err.message}`);
+}
+
 
 // 7. Foundry VTT AI Content Policy Compliance Audit (https://foundryvtt.com/article/ai-policy/)
 console.log("\n--- 7. Foundry VTT AI Content Policy Compliance Audit ---");
