@@ -210,6 +210,25 @@ export function isIOSDevice() {
 }
 
 /**
+ * Check if the client is running on an iPhone or iPod Touch (including iPhone Safari
+ * in "Request Desktop Website" mode, distinguished from iPad by screen short-side < 600px).
+ * @returns {boolean}
+ */
+export function isIPhoneDevice() {
+  if (typeof window === "undefined" || typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  const platform = navigator.platform || "";
+  if (/iPhone|iPod/i.test(ua) || /iPhone|iPod/i.test(platform)) return true;
+  if ((platform === "MacIntel" || /Macintosh/i.test(ua)) && (navigator.maxTouchPoints > 1)) {
+    const width = window.screen?.width || window.innerWidth || 0;
+    const height = window.screen?.height || window.innerHeight || width;
+    const shortSide = Math.min(width, height);
+    return shortSide > 0 && shortSide < 600;
+  }
+  return false;
+}
+
+/**
  * Checks whether the external 'physical-dice' module is installed and active.
  * @returns {boolean}
  */
@@ -280,12 +299,13 @@ export async function setDiceEntryMethod(method) {
 }
 
 /**
- * Returns whether the user has opted to disable the WebGL canvas on mobile.
- * Defaults to false (Canvas Enabled) and persists across mobile sessions via
- * localStorage and Foundry client settings.
+ * Returns whether the WebGL canvas is disabled on mobile.
+ * Always returns true on iPhone/iPod devices for WebKit stability; otherwise defaults
+ * to false (Canvas Enabled) and persists across mobile sessions via localStorage and settings.
  * @returns {boolean}
  */
 export function isMobileCanvasDisabled() {
+  if (isIPhoneDevice()) return true;
   try {
     const stored = localStorage.getItem("pf2e-mobile-compact.disableCanvas");
     if (stored === "true") return true;
@@ -297,6 +317,17 @@ export function isMobileCanvasDisabled() {
     }
   } catch {}
   return false;
+}
+
+let canvasSettingReloadSuppressed = false;
+
+/**
+ * Returns true while `setMobileCanvasDisabled` is persisting the setting with reload suppression
+ * so the `disableCanvas` setting's `onChange` hook does not race with a caller-managed reload.
+ * @returns {boolean}
+ */
+export function isCanvasSettingReloadSuppressed() {
+  return canvasSettingReloadSuppressed;
 }
 
 /**
@@ -325,7 +356,7 @@ export function applyMobileCanvasState() {
   } catch {}
 
   const canvasObj = typeof canvas !== "undefined" ? canvas : null;
-  if (!canvasObj?.app) return;
+  if (!canvasObj?.app || canvasObj.app._isSafeAppShim) return;
   try {
     if (canvasObj.app.renderer) {
       canvasObj.app.renderer.resolution = 1;
@@ -353,22 +384,31 @@ export function applyMobileCanvasState() {
 /**
  * Updates and persists the user's mobile canvas disable preference across sessions,
  * scoped strictly to pf2e-mobile-compact without polluting Foundry's global core.noCanvas setting.
+ * On iPhone devices, always forces the disabled state to true.
  * @param {boolean} disabled
+ * @param {object} [options={}]
+ * @param {boolean} [options.suppressOnChangeReload=false]
  * @returns {Promise<boolean>}
  */
-export async function setMobileCanvasDisabled(disabled) {
-  const nextState = Boolean(disabled);
+export async function setMobileCanvasDisabled(disabled, { suppressOnChangeReload = false } = {}) {
+  const nextState = isIPhoneDevice() ? true : Boolean(disabled);
   if (typeof CONFIG !== "undefined" && CONFIG.Canvas) {
     CONFIG.Canvas.disabled = nextState;
   }
   try {
     localStorage.setItem("pf2e-mobile-compact.disableCanvas", nextState ? "true" : "false");
   } catch {}
+  const prevSuppressed = canvasSettingReloadSuppressed;
+  if (suppressOnChangeReload) {
+    canvasSettingReloadSuppressed = true;
+  }
   try {
     if (game?.settings?.settings?.has?.("pf2e-mobile-compact.disableCanvas")) {
       await game.settings.set("pf2e-mobile-compact", "disableCanvas", nextState);
     }
-  } catch {}
+  } catch {} finally {
+    canvasSettingReloadSuppressed = prevSuppressed;
+  }
   applyMobileCanvasState();
   return nextState;
 }
@@ -502,6 +542,9 @@ function createSafeTokensShim(initial = {}) {
  */
 function isCanvasPendingInitialization(canvasObj) {
   if (!canvasObj || canvasObj.initialized !== false) return false;
+  if (isMobileCanvasDisabled() || (typeof CONFIG !== "undefined" && CONFIG.Canvas?.disabled)) {
+    return false;
+  }
   try {
     if (typeof game !== "undefined" && game?.settings?.settings?.has?.("core.noCanvas") && game.settings.get("core", "noCanvas")) {
       return false;
@@ -605,6 +648,7 @@ export function ensureSafeCanvasTokens() {
 
     if (!canvasObj.app) {
       const mockApp = {
+        _isSafeAppShim: true,
         ticker: {
           add: () => {},
           remove: () => {},

@@ -1,6 +1,6 @@
 import { hasKingdomData, getKingdomName } from "../../kingdom/kingdom-handlers.js";
 import { collectSceneCandidateTokens } from "./sheet-prompts.js";
-import { isMobileCanvasDisabled, getHpState, isPhysicalDiceActive, getDiceEntryMethod } from "../../utils/sheet-utils.js";
+import { isIPhoneDevice, isMobileCanvasDisabled, getHpState, isPhysicalDiceActive, getDiceEntryMethod } from "../../utils/sheet-utils.js";
 import { isMobileAudioDisabled } from "../../audio/mobile-audio.js";
 
 /**
@@ -173,6 +173,7 @@ export function prepareHeaderContext(actor, sheet, context) {
   );
 
   context.canvasDisabled = isMobileCanvasDisabled();
+  context.canToggleCanvas = !isIPhoneDevice();
   context.audioMuted = isMobileAudioDisabled();
 
   // Physical Dice Module Integration
