@@ -4,6 +4,8 @@
  * Shared by spell casts, non-spell actions and the chat tap-to-apply prompt.
  */
 
+import { postGmEffectUndoMessage } from "./effect-undo-chat.js";
+
 export const SPELL_EFFECT_SOCKET_EVENT = "module.pf2e-mobile-compact";
 
 let socketRegistered = false;
@@ -109,25 +111,55 @@ export function findExistingMatchingEffect(targetActor, effectDoc) {
 }
 
 /**
+ * Safely clones a JSON-serializable object for undo state snapshots.
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function cloneUndoValue(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof globalThis.foundry?.utils?.deepClone === "function") {
+    return globalThis.foundry.utils.deepClone(value);
+  }
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Applies a built effect source to one actor, refreshing an existing matching effect in place
  * when possible (avoiding delete/recreate hook races), or replacing/creating it.
  * @param {Actor} targetActor
  * @param {object} effectDoc
  * @param {object} effectSource
- * @returns {Promise<boolean>}
+ * @returns {Promise<{ actorUuid: string|null, actorName: string, itemId: string|null, action: "updated"|"created", previous?: object, undone: boolean }|null>}
  */
 export async function applyEffectToSingleActor(targetActor, effectDoc, effectSource) {
-  if (!targetActor || typeof targetActor.createEmbeddedDocuments !== "function") return false;
+  if (!targetActor || typeof targetActor.createEmbeddedDocuments !== "function") return null;
   const existing = findExistingMatchingEffect(targetActor, effectDoc);
   if (existing) {
     if (typeof existing.update === "function") {
+      const previous = {
+        start: cloneUndoValue(existing.system?.start),
+        context: cloneUndoValue(existing.system?.context),
+        duration: cloneUndoValue(existing.system?.duration),
+        level: cloneUndoValue(existing.system?.level)
+      };
       await existing.update({
         "system.start": effectSource.system.start,
         "system.context": effectSource.system.context,
         "system.duration": effectSource.system?.duration ?? existing.system?.duration,
         ...(effectSource.system?.level ? { "system.level": effectSource.system.level } : {})
       });
-      return true;
+      return {
+        actorUuid: targetActor.uuid ?? null,
+        actorName: targetActor.name ?? "Unknown",
+        itemId: existing.id ?? existing._id ?? null,
+        action: "updated",
+        previous,
+        undone: false
+      };
     }
     if (typeof existing.delete === "function") {
       await existing.delete();
@@ -135,8 +167,15 @@ export async function applyEffectToSingleActor(targetActor, effectDoc, effectSou
       await targetActor.deleteEmbeddedDocuments("Item", [existing.id]);
     }
   }
-  await targetActor.createEmbeddedDocuments("Item", [effectSource]);
-  return true;
+  const createdDocs = await targetActor.createEmbeddedDocuments("Item", [effectSource]);
+  const createdItem = Array.isArray(createdDocs) ? createdDocs[0] : null;
+  return {
+    actorUuid: targetActor.uuid ?? null,
+    actorName: targetActor.name ?? "Unknown",
+    itemId: createdItem?.id ?? createdItem?._id ?? null,
+    action: "created",
+    undone: false
+  };
 }
 
 function hasActiveGM() {
@@ -168,6 +207,7 @@ export async function applySpellEffectToActors({ caster, originItem, spell, effe
   }
 
   const appliedNames = [];
+  const appliedEntries = [];
   const skippedNames = [];
   const remoteEntries = [];
 
@@ -184,8 +224,11 @@ export async function applySpellEffectToActors({ caster, originItem, spell, effe
           casterToken,
           targetToken
         });
-        await applyEffectToSingleActor(targetActor, effectDoc, source);
-        appliedNames.push(targetActor.name);
+        const entryRecord = await applyEffectToSingleActor(targetActor, effectDoc, source);
+        if (entryRecord) {
+          appliedEntries.push(entryRecord);
+          appliedNames.push(targetActor.name);
+        }
       } catch (err) {
         console.warn(`pf2e-mobile-compact | Failed to apply ${effectDoc.name} to ${targetActor.name}:`, err);
         skippedNames.push(targetActor.name);
@@ -201,7 +244,7 @@ export async function applySpellEffectToActors({ caster, originItem, spell, effe
       const remoteResult = await new Promise((resolve) => {
         const timer = setTimeout(() => {
           pendingSocketRequests.delete(requestId);
-          resolve({ appliedNames: [], failedNames: remoteEntries.map(e => e.targetActor.name) });
+          resolve({ appliedNames: [], appliedEntries: [], failedNames: remoteEntries.map(e => e.targetActor.name) });
         }, 4000);
         pendingSocketRequests.set(requestId, (payload) => {
           clearTimeout(timer);
@@ -223,10 +266,21 @@ export async function applySpellEffectToActors({ caster, originItem, spell, effe
         });
       });
       appliedNames.push(...(remoteResult?.appliedNames ?? []));
+      appliedEntries.push(...(remoteResult?.appliedEntries ?? []));
       skippedNames.push(...(remoteResult?.failedNames ?? []));
     } else {
       skippedNames.push(...remoteEntries.map(e => e.targetActor.name));
     }
+  }
+
+  if (appliedEntries.length > 0) {
+    await postGmEffectUndoMessage({
+      caster,
+      originItem: resolvedOriginItem,
+      effectName: effectDoc.name,
+      effectUuid: effectDoc.uuid ?? null,
+      entries: appliedEntries
+    });
   }
 
   if (appliedNames.length > 0) {
@@ -263,6 +317,7 @@ export function registerSpellEffectSocket() {
     if (activeGM && activeGM.id !== currentUser.id) return;
 
     const appliedNames = [];
+    const appliedEntries = [];
     const failedNames = [];
     try {
       const sender = data.senderId ? globalThis.game?.users?.get?.(data.senderId) : null;
@@ -293,7 +348,8 @@ export function registerSpellEffectSocket() {
               targetActor,
               targetToken
             });
-            await applyEffectToSingleActor(targetActor, effectDoc, source);
+            const entryRecord = await applyEffectToSingleActor(targetActor, effectDoc, source);
+            if (entryRecord) appliedEntries.push(entryRecord);
             appliedNames.push(targetActor.name);
           } catch {
             failedNames.push(targetActor.name);
@@ -306,6 +362,7 @@ export function registerSpellEffectSocket() {
       action: "applySpellEffectResult",
       requestId: data.requestId,
       appliedNames,
+      appliedEntries,
       failedNames
     });
   });

@@ -21,6 +21,11 @@ import {
   promptEffectRecipients,
   promptSpellEffectRecipients
 } from "./effect-recipients.js";
+import {
+  postGmEffectUndoMessage,
+  handleGmEffectUndoClick,
+  registerGmEffectUndoChatHook
+} from "./effect-undo-chat.js";
 
 export {
   SPELL_EFFECT_SOCKET_EVENT,
@@ -33,7 +38,10 @@ export {
   findAlliesInRange,
   escapeHtml,
   promptEffectRecipients,
-  promptSpellEffectRecipients
+  promptSpellEffectRecipients,
+  postGmEffectUndoMessage,
+  handleGmEffectUndoClick,
+  registerGmEffectUndoChatHook
 };
 
 /**
@@ -490,6 +498,19 @@ export async function handleChatEffectLinkClick(linkEl, sheet) {
       delete condSource._id;
       await targetActor.createEmbeddedDocuments("Item", [condSource]);
     }
+    await postGmEffectUndoMessage({
+      caster: originActor ?? targetActor,
+      originItem,
+      effectName: doc.name,
+      effectUuid: doc.uuid ?? null,
+      entries: [{
+        actorUuid: targetActor.uuid ?? null,
+        actorName: targetActor.name ?? "Unknown",
+        conditionSlug: slug ?? null,
+        action: "condition",
+        undone: false
+      }]
+    });
     globalThis.ui?.notifications?.info?.(`Applied ${doc.name} to ${targetActor.name}.`);
   } else {
     await applySpellEffectToActors({

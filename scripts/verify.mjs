@@ -4159,6 +4159,263 @@ try {
   logFail(`Non-spell action effect verification threw an error: ${err.stack || err.message}`);
 }
 
+// 6.20 GM Effect Undo Chat Card Verification
+console.log("\n--- 6.20 GM Effect Undo Chat Card Verification ---");
+try {
+  const {
+    GM_UNDO_FLAG_SCOPE,
+    GM_UNDO_FLAG_KEY,
+    handleGmEffectUndoClick,
+    registerGmEffectUndoChatHook,
+    postGmEffectUndoMessage
+  } = await import("./apps/sheet-helpers/effect-undo-chat.js");
+  const { applySpellEffectToActors } = await import("./apps/sheet-helpers/effect-application.js");
+
+  const prevChatMsg620 = globalThis.ChatMessage;
+  const prevHooks620 = globalThis.Hooks;
+  const prevFromUuid620 = globalThis.fromUuid;
+  const prevGame620 = globalThis.game;
+  const prevUi620 = globalThis.ui;
+
+  try {
+    const effectDoc620 = {
+      uuid: "Compendium.pf2e.spell-effects.Item.beReeFroAx24hj83",
+      name: "Spell Effect: Courageous Anthem",
+      type: "effect",
+      slug: "spell-effect-courageous-anthem",
+      system: { slug: "spell-effect-courageous-anthem", level: { value: 1 }, duration: { value: 1 }, rules: [] },
+      toObject() { return JSON.parse(JSON.stringify({ name: this.name, type: this.type, system: this.system })); }
+    };
+
+    const existingUpdateCalls = [];
+    const createdDeletes = [];
+    const decreasedConds = [];
+
+    const existingEff = {
+      id: "old-eff-620",
+      name: "Spell Effect: Courageous Anthem",
+      slug: "spell-effect-courageous-anthem",
+      sourceId: effectDoc620.uuid,
+      system: {
+        start: { value: 100, initiative: 12 },
+        context: { origin: { actor: "Actor.a-caster" } },
+        duration: { value: 1 },
+        level: { value: 2 }
+      },
+      update: async (patch) => {
+        existingUpdateCalls.push(patch);
+        if (patch["system.start"]) existingEff.system.start = patch["system.start"];
+        if (patch["system.level"]) existingEff.system.level = patch["system.level"];
+      }
+    };
+
+    const updatedActor = {
+      id: "a-upd",
+      uuid: "Actor.a-upd",
+      name: "Fiddler",
+      isOwner: true,
+      itemTypes: { effect: [existingEff] },
+      items: new Map([["old-eff-620", existingEff]]),
+      getActiveTokens: () => [],
+      createEmbeddedDocuments: async () => []
+    };
+
+    const newCreatedMap = new Map();
+    const createdActor = {
+      id: "a-new",
+      uuid: "Actor.a-new",
+      name: "Valeros",
+      isOwner: true,
+      itemTypes: { effect: [] },
+      items: newCreatedMap,
+      getActiveTokens: () => [],
+      decreaseCondition: async (slug) => { decreasedConds.push(slug); },
+      createEmbeddedDocuments: async (_t, docs) => docs.map((d, i) => {
+        const id = `new-eff-${i}`;
+        const obj = {
+          ...d,
+          id,
+          delete: async () => {
+            createdDeletes.push(id);
+            newCreatedMap.delete(id);
+          }
+        };
+        newCreatedMap.set(id, obj);
+        return obj;
+      })
+    };
+
+    const extraCreatedMap = new Map();
+    const extraActor = {
+      id: "a-extra",
+      uuid: "Actor.a-extra",
+      name: "Kyra",
+      isOwner: true,
+      itemTypes: { effect: [] },
+      items: extraCreatedMap,
+      getActiveTokens: () => [],
+      createEmbeddedDocuments: async (_t, docs) => docs.map((d, i) => {
+        const id = `extra-eff-${i}`;
+        const obj = {
+          ...d,
+          id,
+          delete: async () => {
+            createdDeletes.push(id);
+            extraCreatedMap.delete(id);
+          }
+        };
+        extraCreatedMap.set(id, obj);
+        return obj;
+      })
+    };
+
+    const uuidMap620 = new Map([
+      ["Actor.a-upd", updatedActor],
+      ["Actor.a-new", createdActor],
+      ["Actor.a-extra", extraActor]
+    ]);
+    globalThis.fromUuid = async (u) => uuidMap620.get(u) ?? null;
+
+    const gmUser620 = { id: "gm1", name: "Gamemaster", isGM: true, active: true };
+    const playerUser620 = { id: "p1", name: "Player", isGM: false, active: true };
+
+    const chatMessages620 = [];
+    globalThis.ChatMessage = {
+      getWhisperRecipients: (role) => role === "GM" ? [gmUser620] : [],
+      getSpeaker: ({ actor } = {}) => ({ alias: actor?.name }),
+      create: async (payload) => {
+        const msg = {
+          id: `msg-${chatMessages620.length + 1}`,
+          ...payload,
+          update: async (patch) => {
+            if (patch.content !== undefined) msg.content = patch.content;
+            const flagPatchKey = `flags.${GM_UNDO_FLAG_SCOPE}.${GM_UNDO_FLAG_KEY}`;
+            if (patch[flagPatchKey]) {
+              msg.flags[GM_UNDO_FLAG_SCOPE][GM_UNDO_FLAG_KEY] = patch[flagPatchKey];
+            }
+          }
+        };
+        chatMessages620.push(msg);
+        return msg;
+      }
+    };
+
+    const hookCallbacks620 = [];
+    globalThis.Hooks = {
+      on: (ev, fn) => { hookCallbacks620.push({ ev, fn }); }
+    };
+
+    globalThis.game = {
+      ...prevGame620,
+      user: playerUser620,
+      users: { activeGM: gmUser620, contents: [playerUser620, gmUser620] },
+      time: { worldTime: 999 },
+      combat: { combatant: { initiative: 20 } }
+    };
+    globalThis.ui = { ...(prevUi620 ?? {}), notifications: { info: () => {}, warn: () => {} } };
+
+    // 1. Apply to one existing (updated) + one new (created) actor as player -> GM whisper posted
+    await applySpellEffectToActors({
+      caster: updatedActor,
+      originItem: { name: "Courageous Anthem", uuid: "Actor.a-upd.Item.ca" },
+      effectDoc: effectDoc620,
+      castRank: 5,
+      recipients: [{ actor: updatedActor }, { actor: createdActor }]
+    });
+
+    const msg1 = chatMessages620[0];
+    const flag1 = msg1?.flags?.[GM_UNDO_FLAG_SCOPE]?.[GM_UNDO_FLAG_KEY];
+    const msgPostedOk = Boolean(
+      msg1 &&
+      msg1.whisper?.length === 1 && msg1.whisper[0] === "gm1" &&
+      flag1?.entries?.length === 2 &&
+      flag1.entries[0].action === "updated" &&
+      flag1.entries[1].action === "created" &&
+      flag1.entries[1].itemId === "new-eff-0" &&
+      msg1.content.includes("data-mobile-undo-all")
+    );
+
+    // 2. Non-GM click rejected with no mutations
+    const nonGmRes = await handleGmEffectUndoClick(msg1, { index: 1 });
+
+    // 3. Switch to GM: undo created entry -> deletes embedded item, marks undone
+    globalThis.game.user = gmUser620;
+    const gmUndoCreated = await handleGmEffectUndoClick(msg1, { index: 1 });
+    const afterCreatedUndoFlag = msg1?.flags?.[GM_UNDO_FLAG_SCOPE]?.[GM_UNDO_FLAG_KEY];
+
+    // 4. GM undo updated entry -> restores previous start & level via update()
+    const gmUndoUpdated = await handleGmEffectUndoClick(msg1, { index: 0 });
+    const restoredStart = existingUpdateCalls.some(p => p["system.start"]?.value === 100 && p["system.level"]?.value === 2);
+
+    // 5. Undo All with condition + created entry
+    await createdActor.createEmbeddedDocuments("Item", [effectDoc620.toObject()]);
+    await extraActor.createEmbeddedDocuments("Item", [effectDoc620.toObject()]);
+    const multiMsg = await postGmEffectUndoMessage({
+      caster: updatedActor,
+      originItem: { name: "Test Multi" },
+      effectName: "Mixed Effects",
+      entries: [
+        { actorUuid: "Actor.a-extra", actorName: "Kyra", itemId: "extra-eff-0", action: "created", undone: false },
+        { actorUuid: "Actor.a-new", actorName: "Valeros", conditionSlug: "frightened", action: "condition", undone: false }
+      ]
+    });
+    const gmUndoAllOk = await handleGmEffectUndoClick(multiMsg, { undoAll: true });
+    const multiFlag = multiMsg?.flags?.[GM_UNDO_FLAG_SCOPE]?.[GM_UNDO_FLAG_KEY];
+
+    // 6. renderChatMessageHTML hook hides undo wrappers for non-GM and binds click handlers for GM
+    registerGmEffectUndoChatHook();
+    const renderChatHook = hookCallbacks620.find(h => h.ev === "renderChatMessageHTML");
+    let nonGmRemoved = false;
+    let gmListenersBound = 0;
+    if (renderChatHook) {
+      globalThis.game.user = playerUser620;
+      const wrapperNonGm = { remove: () => { nonGmRemoved = true; } };
+      renderChatHook.fn(msg1, {
+        querySelectorAll: (s) => s === ".pf2e-mobile-undo-actions" ? [wrapperNonGm] : []
+      });
+
+      globalThis.game.user = gmUser620;
+      const mockBtn = { dataset: { mobileUndoIndex: "0" }, addEventListener: () => { gmListenersBound++; } };
+      renderChatHook.fn(msg1, {
+        querySelectorAll: (s) => s === "[data-mobile-undo-index]" ? [mockBtn] : []
+      });
+    }
+
+    const mainEntrySrc = fs.readFileSync(path.join(rootDir, "scripts/pf2e-mobile.js"), "utf-8");
+    const wiredInMain = mainEntrySrc.includes("registerGmEffectUndoChatHook()");
+
+    if (
+      !msgPostedOk ||
+      nonGmRes !== false ||
+      !gmUndoCreated ||
+      !createdDeletes.includes("new-eff-0") ||
+      afterCreatedUndoFlag?.entries?.[1]?.undone !== true ||
+      !msg1.content.includes("Undone") ||
+      !gmUndoUpdated ||
+      !restoredStart ||
+      !gmUndoAllOk ||
+      !createdDeletes.includes("extra-eff-0") ||
+      !decreasedConds.includes("frightened") ||
+      !multiFlag?.entries?.every(e => e.undone) ||
+      !nonGmRemoved ||
+      gmListenersBound === 0 ||
+      !wiredInMain
+    ) {
+      logFail(`[GM Effect Undo] Failed: posted=${msgPostedOk}, nonGm=${nonGmRes}, createdUndo=${gmUndoCreated}, deletes=${JSON.stringify(createdDeletes)}, restored=${restoredStart}, undoAll=${gmUndoAllOk}, cond=${JSON.stringify(decreasedConds)}, hook=(${nonGmRemoved},${gmListenersBound}), wired=${wiredInMain}`);
+    } else {
+      logPass("[GM Effect Undo] Posts GM-whispered Undo/Undo All chat cards, restricts actions to GMs, deletes created effects, restores refreshed effects, decreases conditions, and binds renderChatMessageHTML.");
+    }
+  } finally {
+    globalThis.ChatMessage = prevChatMsg620;
+    globalThis.Hooks = prevHooks620;
+    globalThis.fromUuid = prevFromUuid620;
+    globalThis.game = prevGame620;
+    globalThis.ui = prevUi620;
+  }
+} catch (err) {
+  logFail(`GM effect undo verification threw an error: ${err.stack || err.message}`);
+}
+
 
 // 7. Foundry VTT AI Content Policy Compliance Audit (https://foundryvtt.com/article/ai-policy/)
 console.log("\n--- 7. Foundry VTT AI Content Policy Compliance Audit ---");
