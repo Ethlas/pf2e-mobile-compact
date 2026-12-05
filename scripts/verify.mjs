@@ -1399,6 +1399,175 @@ try {
     logPass("[Safe Canvas Tokens Init Guard] Skips pre-defining canvas.tokens/app while Canvas initialization is pending (game.ready=false), installs shim in ready/headless mode, and self-heals to canvas.interface.tokens when present.");
   }
 
+  // 4b-iii. iPhone No-Canvas Enforcement, core.noCanvas In-Memory Patch & Toggle Guard (Issue #76)
+  const { isIPhoneDevice } = await import("./utils/sheet-utils.js");
+  const { patchCoreNoCanvasSetting } = await import("./pf2e-mobile.js");
+  const { onToggleCanvasMode } = await import("./apps/sheet-helpers/header-handlers.js");
+  const origNavDesc4b3 = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const prevWin4b3 = globalThis.window;
+  const prevGame4b3 = globalThis.game;
+  const prevConfig4b3 = globalThis.CONFIG;
+  const prevCanvas4b3 = globalThis.canvas;
+  const prevUi4b3 = globalThis.ui;
+  const prevDialogConfirm4b3 = globalThis.foundry?.applications?.api?.DialogV2?.confirm;
+
+  const setMockEnv = ({ userAgent = "", platform = "", maxTouchPoints = 0, screenWidth = 1440, screenHeight = 900, innerWidth = 1440, innerHeight = 900 } = {}) => {
+    Object.defineProperty(globalThis, "navigator", {
+      value: { userAgent, platform, maxTouchPoints },
+      configurable: true,
+      writable: true
+    });
+    globalThis.window = {
+      ...(prevWin4b3 || {}),
+      innerWidth,
+      innerHeight,
+      screen: { width: screenWidth, height: screenHeight },
+      matchMedia: (q) => ({ matches: q.includes("pointer: coarse") ? maxTouchPoints > 0 : false }),
+      location: { reload: () => {} }
+    };
+  };
+
+  try {
+    // 1. Device detection accuracy
+    setMockEnv({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", platform: "iPhone", maxTouchPoints: 5, screenWidth: 390, screenHeight: 844, innerWidth: 390, innerHeight: 844 });
+    const detIPhone = isIPhoneDevice();
+    setMockEnv({ userAgent: "Mozilla/5.0 (iPod touch; CPU iPhone OS 15_0 like Mac OS X)", platform: "iPod", maxTouchPoints: 5, screenWidth: 320, screenHeight: 568, innerWidth: 320, innerHeight: 568 });
+    const detIPod = isIPhoneDevice();
+    setMockEnv({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", platform: "MacIntel", maxTouchPoints: 5, screenWidth: 390, screenHeight: 844, innerWidth: 390, innerHeight: 844 });
+    const detIPhoneDesktopUA = isIPhoneDevice();
+    setMockEnv({ userAgent: "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)", platform: "iPad", maxTouchPoints: 5, screenWidth: 820, screenHeight: 1180, innerWidth: 820, innerHeight: 1180 });
+    const detIPadUA = isIPhoneDevice();
+    setMockEnv({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", platform: "MacIntel", maxTouchPoints: 5, screenWidth: 820, screenHeight: 1180, innerWidth: 820, innerHeight: 1180 });
+    const detIPadDesktopUA = isIPhoneDevice();
+    setMockEnv({ userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8)", platform: "Linux armv8l", maxTouchPoints: 5, screenWidth: 412, screenHeight: 915, innerWidth: 412, innerHeight: 915 });
+    const detAndroid = isIPhoneDevice();
+    setMockEnv({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 0, screenWidth: 1440, screenHeight: 900, innerWidth: 1440, innerHeight: 900 });
+    const detDesktopMac = isIPhoneDevice();
+
+    // 2. On iPhone: canvas is forced disabled even when localStorage/setting say false, and setMobileCanvasDisabled(false) stays true
+    setMockEnv({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", platform: "iPhone", maxTouchPoints: 5, screenWidth: 390, screenHeight: 844, innerWidth: 390, innerHeight: 844 });
+    mockStorage.set("pf2e-mobile-compact.disableCanvas", "false");
+    mockStorage.delete("core.noCanvas");
+    globalThis.CONFIG = { ...(prevConfig4b3 || {}), Canvas: { disabled: false } };
+    globalThis.canvas = {
+      initialized: false,
+      app: {
+        renderer: { resolution: 2 },
+        stage: { renderable: true, interactiveChildren: true },
+        ticker: { maxFPS: 60, started: true, start() { this.started = true; }, stop() { this.started = false; } }
+      }
+    };
+    const iphoneDisabledWithFalseStorage = isMobileCanvasDisabled();
+    let activationMode = "auto";
+    let storedDisableCanvasSetting = false;
+    globalThis.game = {
+      ...(prevGame4b3 || {}),
+      ready: false,
+      canvas: globalThis.canvas,
+      settings: {
+        settings: new Map([
+          ["pf2e-mobile-compact.mobileActivationMode", {}],
+          ["pf2e-mobile-compact.disableCanvas", {}],
+          ["core.noCanvas", {}]
+        ]),
+        get: (ns, key) => {
+          if (ns === "pf2e-mobile-compact" && key === "mobileActivationMode") return activationMode;
+          if (ns === "pf2e-mobile-compact" && key === "disableCanvas") return storedDisableCanvasSetting;
+          if (ns === "core" && key === "noCanvas") return false;
+          return undefined;
+        },
+        set: async (ns, key, val) => {
+          if (ns === "pf2e-mobile-compact" && key === "disableCanvas") storedDisableCanvasSetting = val;
+        }
+      }
+    };
+    const iphoneSetResult = await setMobileCanvasDisabled(false);
+    const iphoneConfigDisabled = globalThis.CONFIG.Canvas.disabled;
+    const iphoneStageOff = globalThis.canvas.app.stage.renderable === false && globalThis.canvas.app.stage.interactiveChildren === false;
+    const iphoneTickerStopped = globalThis.canvas.app.ticker.started === false;
+    const coreNoCanvasPollutedOnIPhone = mockStorage.has("core.noCanvas");
+
+    // 3. patchCoreNoCanvasSetting(): returns true on iPhone, false on desktop, and respects disableCanvas on Android
+    patchCoreNoCanvasSetting();
+    const coreNoCanvasOnIPhone = globalThis.game.settings.get("core", "noCanvas");
+    activationMode = "never";
+    const coreNoCanvasOnDesktop = globalThis.game.settings.get("core", "noCanvas");
+    activationMode = "auto";
+    setMockEnv({ userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8)", platform: "Linux armv8l", maxTouchPoints: 5, screenWidth: 412, screenHeight: 915, innerWidth: 412, innerHeight: 915 });
+    mockStorage.set("pf2e-mobile-compact.disableCanvas", "false");
+    storedDisableCanvasSetting = false;
+    const coreNoCanvasOnAndroidEnabled = globalThis.game.settings.get("core", "noCanvas");
+    mockStorage.set("pf2e-mobile-compact.disableCanvas", "true");
+    const coreNoCanvasOnAndroidDisabled = globalThis.game.settings.get("core", "noCanvas");
+    const coreNoCanvasPollutedByPatch = mockStorage.has("core.noCanvas");
+
+    // 4. Startup shim install during game.ready === false when iPhone disables canvas
+    setMockEnv({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", platform: "iPhone", maxTouchPoints: 5, screenWidth: 390, screenHeight: 844, innerWidth: 390, innerHeight: 844 });
+    globalThis.canvas = { initialized: false };
+    globalThis.game.canvas = globalThis.canvas;
+    ensureSafeCanvasTokens();
+    const iphoneStartupShimInstalled = Boolean(globalThis.canvas.tokens?._isSafeTokensShim === true && globalThis.canvas.app?._isSafeAppShim === true);
+
+    // 5. Header context, template, and onToggleCanvasMode guard on iPhone
+    const { prepareHeaderContext: prepareHeaderCtx4b3 } = await import("./apps/sheet-helpers/context-header.js");
+    const mockHeaderActor4b3 = {
+      id: "char-iphone-test",
+      name: "Valeros",
+      type: "character",
+      system: { attributes: { hp: { value: 10, max: 10, temp: 0 } } },
+      itemTypes: {},
+      conditions: { active: [] }
+    };
+    globalThis.game.actors = globalThis.game.actors ?? { filter: () => [], find: () => null };
+    globalThis.game.user = { ...(globalThis.game.user || {}), isGM: false, targets: new Set() };
+    globalThis.game.scenes = globalThis.game.scenes ?? {};
+    const iphoneHeaderCtx = {};
+    prepareHeaderCtx4b3(mockHeaderActor4b3, { _isKingdomMode: false }, iphoneHeaderCtx);
+    setMockEnv({ userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8)", platform: "Linux armv8l", maxTouchPoints: 5, screenWidth: 412, screenHeight: 915, innerWidth: 412, innerHeight: 915 });
+    const androidHeaderCtx = {};
+    prepareHeaderCtx4b3(mockHeaderActor4b3, { _isKingdomMode: false }, androidHeaderCtx);
+
+    setMockEnv({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", platform: "iPhone", maxTouchPoints: 5, screenWidth: 390, screenHeight: 844, innerWidth: 390, innerHeight: 844 });
+    let dialogOpenedOnIPhone = false;
+    let reloadedOnIPhone = false;
+    let infoMsgOnIPhone = "";
+    globalThis.window.location = { reload: () => { reloadedOnIPhone = true; } };
+    globalThis.ui = { notifications: { info: (m) => { infoMsgOnIPhone = m; } } };
+    if (globalThis.foundry?.applications?.api?.DialogV2) {
+      globalThis.foundry.applications.api.DialogV2.confirm = async () => { dialogOpenedOnIPhone = true; return true; };
+    }
+    await onToggleCanvasMode({ element: null, rendered: false }, {}, {});
+    const headerTplHasGuard = fs.readFileSync(path.join(rootDir, "templates/parts/header.hbs"), "utf8").includes("{{#if canToggleCanvas}}");
+
+    if (
+      !detIPhone || !detIPod || !detIPhoneDesktopUA || detIPadUA || detIPadDesktopUA || detAndroid || detDesktopMac ||
+      !iphoneDisabledWithFalseStorage || iphoneSetResult !== true || iphoneConfigDisabled !== true || !iphoneStageOff || !iphoneTickerStopped || coreNoCanvasPollutedOnIPhone ||
+      coreNoCanvasOnIPhone !== true || coreNoCanvasOnDesktop !== false || coreNoCanvasOnAndroidEnabled !== false || coreNoCanvasOnAndroidDisabled !== true || coreNoCanvasPollutedByPatch ||
+      !iphoneStartupShimInstalled ||
+      iphoneHeaderCtx.canvasDisabled !== true || iphoneHeaderCtx.canToggleCanvas !== false || androidHeaderCtx.canToggleCanvas !== true ||
+      !headerTplHasGuard || dialogOpenedOnIPhone || reloadedOnIPhone || !infoMsgOnIPhone
+    ) {
+      logFail(`[Issue #76 iPhone No-Canvas] Failed: det=(${detIPhone},${detIPod},${detIPhoneDesktopUA},${detIPadUA},${detIPadDesktopUA},${detAndroid},${detDesktopMac}), forceDisabled=${iphoneDisabledWithFalseStorage}/${iphoneSetResult}/${iphoneConfigDisabled}/${iphoneStageOff}/${iphoneTickerStopped}, patch=(${coreNoCanvasOnIPhone},${coreNoCanvasOnDesktop},${coreNoCanvasOnAndroidEnabled},${coreNoCanvasOnAndroidDisabled}), shim=${iphoneStartupShimInstalled}, header=(${iphoneHeaderCtx.canvasDisabled},${iphoneHeaderCtx.canToggleCanvas},${androidHeaderCtx.canToggleCanvas},${headerTplHasGuard}), guard=(${dialogOpenedOnIPhone},${reloadedOnIPhone},"${infoMsgOnIPhone}"), polluted=${coreNoCanvasPollutedOnIPhone || coreNoCanvasPollutedByPatch}`);
+    } else {
+      logPass("[Issue #76 iPhone No-Canvas] iPhone/iPod (including Safari desktop UA) forces disableCanvas=true, enforces core.noCanvas in memory without polluting localStorage, installs startup shims, hides header toggle, and blocks toggling.");
+    }
+  } finally {
+    if (origNavDesc4b3) {
+      Object.defineProperty(globalThis, "navigator", origNavDesc4b3);
+    } else {
+      delete globalThis.navigator;
+    }
+    globalThis.window = prevWin4b3;
+    globalThis.game = prevGame4b3;
+    globalThis.CONFIG = prevConfig4b3;
+    globalThis.canvas = prevCanvas4b3;
+    globalThis.ui = prevUi4b3;
+    if (globalThis.foundry?.applications?.api?.DialogV2) {
+      globalThis.foundry.applications.api.DialogV2.confirm = prevDialogConfirm4b3;
+    }
+    mockStorage.clear();
+  }
+
   // 4c. Safe Token Placeable Resolution (Guards against 'this.layer.createObject is not a function')
   const { getSafeTokenObject } = await import("./tokens/token-adapter.js");
   class MockThrowingGetterTokenDoc {
