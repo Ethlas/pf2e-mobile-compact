@@ -5,6 +5,7 @@
 
 import { getTargetableToken } from "../../tokens/token-adapter.js";
 import { collectSceneCandidateTokens, formatSpellTargetSummary } from "./sheet-prompts.js";
+
 /**
  * Escapes HTML special characters for safe dialog interpolation.
  * @param {unknown} str
@@ -63,12 +64,22 @@ function resolveRecipientFromTokenId(tokenId, fallbackCaster = null) {
  * Prompts the user to confirm effect recipients (pre-checking allies in range for ally buffs).
  * Returns `false` if cancelled, or `{ effectInfo, recipients, applyEffect }`.
  * @param {object} sheet
- * @param {object} spell
+ * @param {object} item
  * @param {Array<object>} effects
  * @param {{ mode: string, rangeFeet: number|null, includesSelf: boolean, isAllySpell: boolean }} classification
+ * @param {object} [options={}]
+ * @param {string} [options.applyLabel="Cast & Apply"]
+ * @param {string} [options.skipLabel="Cast Only"]
+ * @param {string} [options.summaryText]
  * @returns {Promise<{ effectInfo: object, recipients: Array<{ actor: Actor, token: object|null }>, applyEffect: boolean }|false>}
  */
-export async function promptSpellEffectRecipients(sheet, spell, effects, classification) {
+export async function promptEffectRecipients(
+  sheet,
+  item,
+  effects,
+  classification,
+  { applyLabel = "Cast & Apply", skipLabel = "Cast Only", summaryText } = {}
+) {
   const actor = sheet.actor;
   const { candidates: rawCandidates, inRangeIds } = findAlliesInRange(actor, {
     rangeFeet: classification.rangeFeet,
@@ -118,10 +129,10 @@ export async function promptSpellEffectRecipients(sheet, spell, effects, classif
         </select>
       </div>
     `
-    : `<div class="m-text-sm m-color-soft">Effect: <strong class="m-color-strong">${escapeHtml(effects[0]?.name ?? spell.name)}</strong></div>`;
+    : `<div class="m-text-sm m-color-soft">Effect: <strong class="m-color-strong">${escapeHtml(effects[0]?.name ?? item.name)}</strong></div>`;
 
   const rangeLabel = classification.rangeFeet !== null ? `≤${classification.rangeFeet}ft` : "In Range";
-  const summaryText = formatSpellTargetSummary(spell);
+  const resolvedSummary = summaryText ?? "";
 
   const rowsHtml = candidates.map(t => {
     const inRange = inRangeIds.has(t.id);
@@ -172,10 +183,10 @@ export async function promptSpellEffectRecipients(sheet, spell, effects, classif
 
   const content = `
     <div class="m-dialog m-flex-col m-gap-8" style="padding: 4px 2px;">
-      ${summaryText ? `<div class="m-text-xs m-color-muted">${escapeHtml(summaryText)}</div>` : ""}
+      ${resolvedSummary ? `<div class="m-text-xs m-color-muted">${escapeHtml(resolvedSummary)}</div>` : ""}
       ${effectSelectHtml}
       ${quickButtonsHtml}
-      <div class="m-flex-col m-gap-4" style="max-height: 260px; overflow-y: auto;">
+      <div class="m-flex-col m-gap-4" style="max-height: min(260px, 40dvh); overflow-y: auto;">
         ${rowsHtml || '<p class="m-text-sm m-color-muted">No scene tokens found.</p>'}
       </div>
     </div>
@@ -225,8 +236,9 @@ export async function promptSpellEffectRecipients(sheet, spell, effects, classif
   };
 
   const result = await DialogV2.wait({
-    window: { title: `Apply Effect: ${spell.name}` },
+    window: { title: `Apply Effect: ${item.name}` },
     classes: ["pf2e-mobile-target-dialog"],
+    position: { width: Math.min(480, (globalThis.innerWidth || 496) - 16) },
     content,
     modal: true,
     rejectClose: false,
@@ -234,7 +246,7 @@ export async function promptSpellEffectRecipients(sheet, spell, effects, classif
     buttons: [
       {
         action: "apply",
-        label: "Cast & Apply",
+        label: applyLabel,
         icon: "fa-solid fa-wand-magic-sparkles",
         default: true,
         callback: (event, button, dialog) => {
@@ -249,7 +261,7 @@ export async function promptSpellEffectRecipients(sheet, spell, effects, classif
       },
       {
         action: "castOnly",
-        label: "Cast Only",
+        label: skipLabel,
         icon: "fa-solid fa-forward",
         callback: () => ({ effectInfo: effects[0], tokenIds: [], applyEffect: false })
       },
@@ -271,3 +283,16 @@ export async function promptSpellEffectRecipients(sheet, spell, effects, classif
     applyEffect: Boolean(result.applyEffect && recipients.length > 0)
   };
 }
+
+/**
+ * Convenience wrapper for spell effect recipient prompts, including spell target/range summary.
+ * @param {object} sheet
+ * @param {object} spell
+ * @param {Array<object>} effects
+ * @param {{ mode: string, rangeFeet: number|null, includesSelf: boolean, isAllySpell: boolean }} classification
+ * @returns {Promise<{ effectInfo: object, recipients: Array<{ actor: Actor, token: object|null }>, applyEffect: boolean }|false>}
+ */
+export const promptSpellEffectRecipients = (sheet, spell, effects, classification) =>
+  promptEffectRecipients(sheet, spell, effects, classification, {
+    summaryText: formatSpellTargetSummary(spell)
+  });

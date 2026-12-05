@@ -8,6 +8,7 @@ export const SPELL_EFFECT_SOCKET_EVENT = "module.pf2e-mobile-compact";
 
 let socketRegistered = false;
 const pendingSocketRequests = new Map();
+
 /**
  * Normalizes a compendium UUID so 4-part references match 5-part Item UUIDs.
  * @param {string|null|undefined} uuid
@@ -26,11 +27,12 @@ export function normalizeUuid(uuid) {
 }
 
 /**
- * Builds an embedded PF2e spell effect item object with cast rank, origin, and start time.
+ * Builds an embedded PF2e effect item object with optional cast rank, origin, and start time.
  * @param {object} params
  * @returns {object}
  */
-export function buildSpellEffectSource({ caster, spell, effectDoc, castRank, targetActor, casterToken = null, targetToken = null }) {
+export function buildSpellEffectSource({ caster, originItem, spell, effectDoc, castRank, targetActor, casterToken = null, targetToken = null }) {
+  const item = originItem ?? spell ?? null;
   const source = typeof effectDoc.toObject === "function"
     ? effectDoc.toObject()
     : foundry.utils.deepClone(effectDoc);
@@ -38,7 +40,7 @@ export function buildSpellEffectSource({ caster, spell, effectDoc, castRank, tar
   source._id = null;
 
   if (!source.system) source.system = {};
-  if (typeof castRank === "number" && castRank > 0) {
+  if (typeof castRank === "number" && !Number.isNaN(castRank) && castRank > 0) {
     source.system.level = { ...(source.system.level ?? {}), value: castRank };
   }
 
@@ -51,21 +53,21 @@ export function buildSpellEffectSource({ caster, spell, effectDoc, castRank, tar
     ?? targetActor?.getActiveTokens?.()?.[0]?.document
     ?? null;
 
-  const spellOrigin = typeof spell?.getOriginData === "function" ? spell.getOriginData() : null;
-  const entry = spell?.spellcasting ?? null;
+  const itemOrigin = typeof item?.getOriginData === "function" ? item.getOriginData() : null;
+  const entry = item?.spellcasting ?? null;
   source.system.context = {
     origin: {
       actor: caster?.uuid ?? null,
-      item: spell?.uuid ?? null,
+      item: item?.uuid ?? null,
       token: resolvedCasterToken?.uuid ?? null,
-      spellcasting: spellOrigin?.spellcasting ?? (entry ? {
+      spellcasting: itemOrigin?.spellcasting ?? (entry ? {
         attribute: {
           type: entry.attribute ?? "cha",
           mod: entry.statistic?.attributeModifier?.value ?? 0
         },
         tradition: entry.tradition ?? null
       } : null),
-      rollOptions: spellOrigin?.rollOptions ?? []
+      rollOptions: itemOrigin?.rollOptions ?? []
     },
     target: {
       actor: targetActor?.uuid ?? null,
@@ -76,9 +78,7 @@ export function buildSpellEffectSource({ caster, spell, effectDoc, castRank, tar
 
   const worldTime = globalThis.game?.time?.worldTime ?? 0;
   const initiative = globalThis.game?.combat?.combatant?.initiative ?? null;
-  if (!source.system.start || !source.system.start.value) {
-    source.system.start = { value: worldTime, initiative };
-  }
+  source.system.start = { value: worldTime, initiative };
 
   return source;
 }
@@ -109,7 +109,8 @@ export function findExistingMatchingEffect(targetActor, effectDoc) {
 }
 
 /**
- * Applies a built effect source to one actor, replacing an existing matching effect if present.
+ * Applies a built effect source to one actor, refreshing an existing matching effect in place
+ * when possible (avoiding delete/recreate hook races), or replacing/creating it.
  * @param {Actor} targetActor
  * @param {object} effectDoc
  * @param {object} effectSource
@@ -119,6 +120,15 @@ export async function applyEffectToSingleActor(targetActor, effectDoc, effectSou
   if (!targetActor || typeof targetActor.createEmbeddedDocuments !== "function") return false;
   const existing = findExistingMatchingEffect(targetActor, effectDoc);
   if (existing) {
+    if (typeof existing.update === "function") {
+      await existing.update({
+        "system.start": effectSource.system.start,
+        "system.context": effectSource.system.context,
+        "system.duration": effectSource.system?.duration ?? existing.system?.duration,
+        ...(effectSource.system?.level ? { "system.level": effectSource.system.level } : {})
+      });
+      return true;
+    }
     if (typeof existing.delete === "function") {
       await existing.delete();
     } else if (typeof targetActor.deleteEmbeddedDocuments === "function" && existing.id) {
@@ -136,11 +146,12 @@ function hasActiveGM() {
 }
 
 /**
- * Applies a spell effect to one or more recipient actors (owned locally, unowned via active GM socket).
+ * Applies an effect to one or more recipient actors (owned locally, unowned via active GM socket).
  * @param {object} params
  * @returns {Promise<{ appliedNames: string[], skippedNames: string[] }>}
  */
-export async function applySpellEffectToActors({ caster, spell, effectDoc, castRank, recipients, casterToken = null }) {
+export async function applySpellEffectToActors({ caster, originItem, spell, effectDoc, castRank, recipients, casterToken = null }) {
+  const resolvedOriginItem = originItem ?? spell ?? null;
   const uniqueRecipients = [];
   const seenActors = new Set();
   for (const r of recipients ?? []) {
@@ -166,7 +177,7 @@ export async function applySpellEffectToActors({ caster, spell, effectDoc, castR
       try {
         const source = buildSpellEffectSource({
           caster,
-          spell,
+          originItem: resolvedOriginItem,
           effectDoc,
           castRank,
           targetActor,
@@ -202,7 +213,7 @@ export async function applySpellEffectToActors({ caster, spell, effectDoc, castR
           requestId,
           senderId: globalThis.game.user?.id ?? null,
           casterUuid: caster?.uuid ?? null,
-          spellUuid: spell?.uuid ?? null,
+          originItemUuid: resolvedOriginItem?.uuid ?? null,
           effectUuid: effectDoc.uuid ?? null,
           castRank: castRank ?? null,
           targets: remoteEntries.map(e => ({
@@ -257,7 +268,8 @@ export function registerSpellEffectSocket() {
       const sender = data.senderId ? globalThis.game?.users?.get?.(data.senderId) : null;
       const caster = data.casterUuid && typeof globalThis.fromUuid === "function" ? await globalThis.fromUuid(data.casterUuid) : null;
       const effectDoc = data.effectUuid && typeof globalThis.fromUuid === "function" ? await globalThis.fromUuid(data.effectUuid) : null;
-      const spell = data.spellUuid && typeof globalThis.fromUuid === "function" ? await globalThis.fromUuid(data.spellUuid) : null;
+      const itemUuid = data.originItemUuid ?? data.spellUuid ?? null;
+      const originItem = itemUuid && typeof globalThis.fromUuid === "function" ? await globalThis.fromUuid(itemUuid) : null;
 
       const senderOwnsCaster = Boolean(
         sender && (sender.isGM || (caster && (caster.testUserPermission?.(sender, "OWNER") || caster.ownership?.[sender.id] === 3)))
@@ -275,7 +287,7 @@ export function registerSpellEffectSocket() {
           try {
             const source = buildSpellEffectSource({
               caster,
-              spell,
+              originItem,
               effectDoc,
               castRank: data.castRank,
               targetActor,

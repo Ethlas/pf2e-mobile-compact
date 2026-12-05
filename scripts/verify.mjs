@@ -3580,9 +3580,11 @@ try {
     const makeActor = ({ id, name, isOwner = true, existingEffects = [] }) => {
       const created = [];
       const deleted = [];
+      const updated = [];
       const increasedConditions = [];
       const effectsList = existingEffects.map(e => ({
         ...e,
+        update: async (patch) => { updated.push({ id: e.id || e.name, patch }); },
         delete: async () => { deleted.push(e.id || e.name); }
       }));
       return {
@@ -3596,6 +3598,7 @@ try {
         items: { filter: (fn) => effectsList.filter(fn) },
         created,
         deleted,
+        updated,
         increasedConditions,
         hasCondition: () => false,
         testUserPermission: () => isOwner,
@@ -3854,8 +3857,10 @@ try {
     const blessAppliedToSelf = fiddlerActor.created.some(i => i.name === "Spell Effect: Bless" && i.system?.context?.target?.actor === "Actor.actor-fiddler");
 
     await onCastSpell(mockSheet618, {}, makeCastBtn("anthem", 5));
-    const anthemRefreshedSelf = fiddlerActor.deleted.includes("old-anthem") &&
-      fiddlerActor.created.some(i => i.name === "Spell Effect: Courageous Anthem" && i.system?.level?.value === 5 && i.system?.context?.origin?.actor === "Actor.actor-fiddler");
+    const anthemRefreshedSelf =
+      fiddlerActor.updated.some(u => u.id === "old-anthem" && u.patch["system.level"]?.value === 5) &&
+      !fiddlerActor.created.some(i => i.name === "Spell Effect: Courageous Anthem") &&
+      !fiddlerActor.deleted.includes("old-anthem");
     const anthemAppliedNear = allyNearActor.created.some(i => i.name === "Spell Effect: Courageous Anthem" && i.system?.level?.value === 5);
     const anthemAppliedRemoteViaSocket = allyRemoteActor.created.some(i => i.name === "Spell Effect: Courageous Anthem" && i.system?.level?.value === 5);
     const socketRelayed = socketEmits.some(e => e.ev === SPELL_EFFECT_SOCKET_EVENT && e.payload?.action === "applySpellEffect");
@@ -3935,6 +3940,223 @@ try {
   }
 } catch (err) {
   logFail(`Spell effect application & chat tap verification threw an error: ${err.stack || err.message}`);
+}
+
+// 6.19 Non-Spell Action Effects & Target Dialog Width (Issue #78)
+console.log("\n--- 6.19 Non-Spell Action Effects & Dialog Width Verification ---");
+try {
+  const {
+    resolveActionEffects,
+    classifyActionEffectTargeting,
+    itemDescriptionHasEffectLink
+  } = await import("./apps/sheet-helpers/action-effects.js");
+  const { onUseAction } = await import("./apps/sheet-helpers/actions-handlers.js");
+  const { prepareActionsContext } = await import("./apps/sheet-helpers/context-actions.js");
+  const { registerSpellEffectSocket, SPELL_EFFECT_SOCKET_EVENT } = await import("./apps/sheet-helpers/spell-effects.js");
+
+  const prevFromUuid619 = globalThis.fromUuid;
+  const prevFromUuidSync619 = globalThis.fromUuidSync;
+  const prevGame619 = globalThis.game;
+  const prevCanvas619 = globalThis.canvas;
+  const prevDialogV2619 = globalThis.foundry?.applications?.api?.DialogV2;
+  const prevUi619 = globalThis.ui;
+
+  try {
+    const auraEffectDoc = {
+      uuid: "Compendium.pf2e.feat-effects.Item.aura1",
+      name: "Effect: Marshal's Aura",
+      type: "effect",
+      slug: "effect-aura",
+      system: { slug: "effect-aura", level: { value: 1 }, rules: [{ key: "Aura", radius: 15 }] },
+      toObject() { return JSON.parse(JSON.stringify({ name: this.name, type: this.type, system: this.system })); }
+    };
+    const buffEffectDoc = {
+      uuid: "Compendium.pf2e.feat-effects.Item.buff1",
+      name: "Effect: Inspiring Stance",
+      type: "effect",
+      slug: "effect-buff",
+      system: { slug: "effect-buff", level: { value: 1 }, rules: [{ key: "FlatModifier" }] },
+      toObject() { return JSON.parse(JSON.stringify({ name: this.name, type: this.type, system: this.system })); }
+    };
+    const docs619 = new Map([
+      [auraEffectDoc.uuid, auraEffectDoc],
+      [buffEffectDoc.uuid, buffEffectDoc]
+    ]);
+    globalThis.fromUuid = async (u) => docs619.get(u) ?? null;
+    globalThis.fromUuidSync = (u) => docs619.get(u) ?? null;
+
+    const makeActor619 = ({ id, name, isOwner = true }) => {
+      const created = [];
+      return {
+        id,
+        uuid: `Actor.${id}`,
+        name,
+        type: "character",
+        isOwner,
+        hasPlayerOwner: true,
+        itemTypes: { effect: [], action: [] },
+        items: [],
+        created,
+        getRollData: () => ({}),
+        getReach: () => 5,
+        testUserPermission: () => isOwner,
+        getActiveTokens: () => [],
+        createEmbeddedDocuments: async (_type, items) => { created.push(...items); return items; }
+      };
+    };
+
+    const casterActor = makeActor619({ id: "act-caster-619", name: "Valeros" });
+    const allyInRangeActor = makeActor619({ id: "act-ally-619", name: "Merisiel" });
+    const allyOutOfRangeActor = makeActor619({ id: "act-far-619", name: "Ezren" });
+    docs619.set("Actor.act-caster-619", casterActor);
+    docs619.set("Actor.act-ally-619", allyInRangeActor);
+
+    const mockGrid619 = {
+      size: 100,
+      distance: 5,
+      measurePath([a, b]) {
+        const dx = Math.abs((b.x ?? 0) - (a.x ?? 0)) / 100;
+        const dy = Math.abs((b.y ?? 0) - (a.y ?? 0)) / 100;
+        return { distance: Math.max(dx, dy) * 5 };
+      }
+    };
+    const tokens619 = [
+      { id: "t-caster", name: "Valeros", actorId: casterActor.id, actor: casterActor, disposition: 1, x: 0, y: 0, width: 1, height: 1, hidden: false },
+      { id: "t-ally-in", name: "Merisiel", actorId: allyInRangeActor.id, actor: allyInRangeActor, disposition: 1, x: 300, y: 0, width: 1, height: 1, hidden: false },
+      { id: "t-ally-far", name: "Ezren", actorId: allyOutOfRangeActor.id, actor: allyOutOfRangeActor, disposition: 1, x: 1000, y: 0, width: 1, height: 1, hidden: false }
+    ];
+    for (const t of tokens619) {
+      t.document = t;
+      t.uuid = `Scene.s619.Token.${t.id}`;
+      t._source = { x: t.x, y: t.y, width: 1, height: 1, elevation: 0 };
+    }
+    const scene619 = {
+      id: "s619",
+      grid: mockGrid619,
+      tokens: {
+        contents: tokens619,
+        get: (id) => tokens619.find(t => t.id === id) ?? null,
+        find: (fn) => tokens619.find(fn) ?? null
+      }
+    };
+
+    const userObj619 = { id: "u619", isGM: true, targets: new Set() };
+    globalThis.canvas = { scene: scene619, grid: mockGrid619, ready: false, tokens: { placeables: [], controlled: [], get: () => null } };
+    globalThis.game = {
+      ...prevGame619,
+      pf2e: { actions: { get: () => null } },
+      user: userObj619,
+      users: { activeGM: userObj619, contents: [userObj619], get: () => userObj619, some: (fn) => fn(userObj619) },
+      scenes: { current: scene619, viewed: scene619, active: scene619 },
+      time: { worldTime: 500 },
+      combat: { combatant: { initiative: 12 } },
+      socket: { on: () => {}, emit: () => {} }
+    };
+    globalThis.ui = { ...(prevUi619 ?? {}), notifications: { info: () => {}, warn: () => {} } };
+    registerSpellEffectSocket();
+
+    const makeAction = (id, name, desc, traits = []) => ({
+      id,
+      uuid: `Actor.act-caster-619.Item.${id}`,
+      name,
+      slug: id,
+      type: "action",
+      actionCost: { type: "action", value: 1 },
+      isOfType: (t) => t === "action",
+      system: {
+        traits: { value: traits },
+        description: { value: desc }
+      },
+      toMessage: async () => {}
+    });
+
+    const auraAction = makeAction("act-aura", "Marshal's Aura", "<p>@UUID[Compendium.pf2e.feat-effects.Item.aura1]{Effect: Aura}</p>");
+    const allyAreaAction = makeAction("act-ally-area", "Inspire", "<p>Allies within 30 feet gain @UUID[Compendium.pf2e.feat-effects.Item.buff1]{Effect: Inspiring Stance}</p>");
+    const singleAllyAction = makeAction("act-single", "Aid Ally", "<p>An adjacent ally gains @UUID[Compendium.pf2e.feat-effects.Item.buff1]{Effect: Buff}</p>");
+    const attackAction = makeAction("act-attack", "Vicious Swing", "<p>@UUID[Compendium.pf2e.feat-effects.Item.buff1]{Effect: Buff}</p>", ["attack"]);
+
+    const actionsList = [auraAction, allyAreaAction, singleAllyAction, attackAction];
+    casterActor.items = actionsList;
+    casterActor.items.get = (id) => actionsList.find(i => i.id === id) ?? null;
+
+    // 1. Self/aura action applies directly without opening DialogV2
+    let dialogCalls619 = 0;
+    let capturedDialogButtons = [];
+    globalThis.foundry.applications.api.DialogV2 = {
+      wait: async (cfg) => {
+        dialogCalls619++;
+        capturedDialogButtons = (cfg.buttons ?? []).map(b => b.label);
+        const applyBtn = cfg.buttons?.find(b => b.action === "apply");
+        if (applyBtn?.callback) {
+          return applyBtn.callback(null, null, {
+            element: {
+              querySelector: () => null,
+              querySelectorAll: (sel) => sel === ".spell-effect-checkbox:checked"
+                ? [{ value: "t-caster" }, { value: "t-ally-in" }]
+                : []
+            }
+          });
+        }
+        return false;
+      }
+    };
+
+    const sheet619 = { actor: casterActor, render: async () => {} };
+    await onUseAction(sheet619, {}, { dataset: { itemId: "act-aura" } });
+    const auraDialogCalls = dialogCalls619;
+    const auraAppliedSelf = casterActor.created.some(i => i.name === "Effect: Marshal's Aura");
+
+    // 2. Ally-area action classification, "Use & Apply" button, and application to checked allies
+    const allyAreaEffects = await resolveActionEffects(allyAreaAction);
+    const allyAreaClass = classifyActionEffectTargeting(allyAreaAction, allyAreaEffects[0], casterActor);
+    await onUseAction(sheet619, {}, { dataset: { itemId: "act-ally-area" } });
+    const allyAreaApplied = allyInRangeActor.created.some(i => i.name === "Effect: Inspiring Stance") &&
+      !allyOutOfRangeActor.created.some(i => i.name === "Effect: Inspiring Stance");
+
+    // 3. Single-ally & attack-trait checks
+    const singleEffects = await resolveActionEffects(singleAllyAction);
+    const singleClass = classifyActionEffectTargeting(singleAllyAction, singleEffects[0], casterActor);
+    const attackEffects = await resolveActionEffects(attackAction);
+
+    // 4. Context exposes usable: true for embedded-effect non-spell action
+    const ctx619 = {};
+    await prepareActionsContext(casterActor, { _expandedActionIds: new Set() }, ctx619);
+    const ctxAuraItem = ctx619.characterActions?.actions?.find(a => a.id === "act-aura");
+
+    // 5. CSS target dialog sizing & button wrapping checks
+    const cssText619 = fs.readFileSync(path.join(rootDir, "styles/pf2e-mobile.css"), "utf-8");
+    const hasFooterButtonNoWrap = /\.application\.pf2e-mobile-target-dialog\s+\.form-footer\s+button\s*\{[^}]*white-space:\s*nowrap/s.test(cssText619);
+    const hasWidth480 = cssText619.includes("min(480px");
+
+    if (
+      auraDialogCalls !== 0 ||
+      !auraAppliedSelf ||
+      allyAreaClass.mode !== "allies-multi" || allyAreaClass.rangeFeet !== 30 ||
+      !capturedDialogButtons.includes("Use & Apply") ||
+      !allyAreaApplied ||
+      singleClass.mode !== "single-target" || singleClass.rangeFeet !== 5 ||
+      attackEffects.length !== 0 ||
+      !itemDescriptionHasEffectLink(auraAction) ||
+      ctxAuraItem?.usable !== true ||
+      !hasFooterButtonNoWrap ||
+      !hasWidth480
+    ) {
+      logFail(`[Non-Spell Action Effects] Failed: auraDialogs=${auraDialogCalls}, auraSelf=${auraAppliedSelf}, allyArea=${allyAreaClass.mode}/${allyAreaClass.rangeFeet}, btns=${JSON.stringify(capturedDialogButtons)}, allyApplied=${allyAreaApplied}, single=${singleClass.mode}/${singleClass.rangeFeet}, atkLen=${attackEffects.length}, usable=${ctxAuraItem?.usable}, css=(${hasFooterButtonNoWrap},${hasWidth480})`);
+    } else {
+      logPass("[Non-Spell Action Effects] Aura/self actions apply without dialog, ally-area actions prompt with 'Use & Apply' & range pre-check, single-ally & attack exclusion work, context marks usable=true, and dialog CSS sets 480px width & single-line buttons.");
+    }
+  } finally {
+    globalThis.fromUuid = prevFromUuid619;
+    globalThis.fromUuidSync = prevFromUuidSync619;
+    globalThis.game = prevGame619;
+    globalThis.canvas = prevCanvas619;
+    if (globalThis.foundry?.applications?.api) {
+      globalThis.foundry.applications.api.DialogV2 = prevDialogV2619;
+    }
+    globalThis.ui = prevUi619;
+  }
+} catch (err) {
+  logFail(`Non-spell action effect verification threw an error: ${err.stack || err.message}`);
 }
 
 

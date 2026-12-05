@@ -8,6 +8,7 @@ import { getTargetableToken } from "../../tokens/token-adapter.js";
 import { isMultiTargetOrAreaSpell } from "./sheet-prompts.js";
 import {
   SPELL_EFFECT_SOCKET_EVENT,
+  normalizeUuid,
   buildSpellEffectSource,
   findExistingMatchingEffect,
   applyEffectToSingleActor,
@@ -23,15 +24,18 @@ import {
 
 export {
   SPELL_EFFECT_SOCKET_EVENT,
+  normalizeUuid,
   buildSpellEffectSource,
   findExistingMatchingEffect,
   applyEffectToSingleActor,
   applySpellEffectToActors,
   registerSpellEffectSocket,
   findAlliesInRange,
+  escapeHtml,
   promptEffectRecipients,
   promptSpellEffectRecipients
 };
+
 /**
  * Returns the heightened/variant spell document when available.
  * @param {object} spell
@@ -73,7 +77,7 @@ function isOffensiveSpell(spell) {
  * @param {string|null|undefined} html
  * @returns {string[]}
  */
-function extractUuidsFromDescription(html) {
+export function extractUuidsFromDescription(html) {
   if (!html || typeof html !== "string") return [];
   const matches = [];
   const regex = /@UUID\[([^\]]+)\]/g;
@@ -83,6 +87,44 @@ function extractUuidsFromDescription(html) {
     if (raw) matches.push(raw);
   }
   return matches;
+}
+
+/**
+ * Resolves compendium/world `@UUID` references into eligible PF2e `effect` items,
+ * filtering out secondary `-immunity` effects when a primary effect is present.
+ * @param {string[]} uuids
+ * @returns {Promise<Array<{ doc: object, uuid: string, name: string, slug: string, hasAura: boolean }>>}
+ */
+export async function resolveEffectDocsFromUuids(uuids) {
+  if (!Array.isArray(uuids) || uuids.length === 0 || typeof globalThis.fromUuid !== "function") {
+    return [];
+  }
+
+  const resolved = [];
+  for (const uuid of uuids) {
+    try {
+      const doc = await globalThis.fromUuid(uuid);
+      if (doc && doc.type === "effect") {
+        const slug = String(doc.slug ?? doc.system?.slug ?? "");
+        const rules = Array.isArray(doc.system?.rules) ? doc.system.rules : [];
+        const hasAura = rules.some(r => r?.key === "Aura");
+        resolved.push({
+          doc,
+          uuid: doc.uuid ?? uuid,
+          name: doc.name ?? "Effect",
+          slug,
+          hasAura
+        });
+      }
+    } catch {}
+  }
+
+  if (resolved.length <= 1) return resolved;
+
+  const nonImmunity = resolved.filter(e =>
+    !e.slug.endsWith("-immunity") && !/immunity/i.test(e.name)
+  );
+  return nonImmunity.length > 0 ? nonImmunity : resolved;
 }
 
 /**
@@ -112,33 +154,7 @@ export async function resolveCastSpellEffects(spell, castRank) {
   for (const u of extractUuidsFromDescription(variant?.system?.description?.value)) addUuid(u);
   for (const u of extractUuidsFromDescription(spell?.system?.description?.value)) addUuid(u);
 
-  if (candidateUuids.length === 0 || typeof globalThis.fromUuid !== "function") return [];
-
-  const resolved = [];
-  for (const uuid of candidateUuids) {
-    try {
-      const doc = await globalThis.fromUuid(uuid);
-      if (doc && doc.type === "effect") {
-        const slug = String(doc.slug ?? doc.system?.slug ?? "");
-        const rules = Array.isArray(doc.system?.rules) ? doc.system.rules : [];
-        const hasAura = rules.some(r => r?.key === "Aura");
-        resolved.push({
-          doc,
-          uuid: doc.uuid ?? uuid,
-          name: doc.name ?? "Effect",
-          slug,
-          hasAura
-        });
-      }
-    } catch {}
-  }
-
-  if (resolved.length <= 1) return resolved;
-
-  const nonImmunity = resolved.filter(e =>
-    !e.slug.endsWith("-immunity") && !/immunity/i.test(e.name)
-  );
-  return nonImmunity.length > 0 ? nonImmunity : resolved;
+  return resolveEffectDocsFromUuids(candidateUuids);
 }
 
 /**
@@ -427,6 +443,7 @@ export async function handleChatEffectLinkClick(linkEl, sheet) {
     choice = await DialogV2.wait({
       window: { title: `Apply ${doc.name}?` },
       classes: ["pf2e-mobile-target-dialog"],
+      position: { width: Math.min(480, (globalThis.innerWidth || 496) - 16) },
       modal: true,
       rejectClose: false,
       content: `
@@ -440,7 +457,7 @@ export async function handleChatEffectLinkClick(linkEl, sheet) {
       buttons: [
         {
           action: "apply",
-          label: `Apply to ${targetActor.name}`,
+          label: "Apply",
           icon: "fa-solid fa-check",
           default: true
         },
@@ -477,7 +494,7 @@ export async function handleChatEffectLinkClick(linkEl, sheet) {
   } else {
     await applySpellEffectToActors({
       caster: originActor ?? targetActor,
-      spell: originItem,
+      originItem,
       effectDoc: doc,
       castRank: msgRank ?? doc.system?.level?.value ?? null,
       recipients: [{ actor: targetActor, token: null }]

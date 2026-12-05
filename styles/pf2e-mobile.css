@@ -172,6 +172,26 @@ body.pf2e-mobile-active > :is(.application, .window-app):has(> .window-header):n
 body.pf2e-fullscreen > :is(.application, .window-app):has(> .window-header):not(.pf2e-mobile-sheet):not(.pf2e-mobile-compendium-picker):not(.km-mobile-hidden-proxy):not(.pf2e-mobile-km-dialog):not([id^="kmCheck-"]):not([id^="kmStructureBrowser"]):not(#combat-dock):not(.combat-dock) > .window-content {
   overflow-y: auto;
 }
+/* Effect / target dialogs (spell-effect recipients, chat effect tap): wide enough that the three footer buttons
+   (Cast & Apply / Cast Only / Cancel) each fit on one line at phone widths */
+body.pf2e-mobile-active > .application.pf2e-mobile-target-dialog,
+body.pf2e-fullscreen > .application.pf2e-mobile-target-dialog {
+  width: min(480px, calc(100vw - 16px)) !important;
+}
+.application.pf2e-mobile-target-dialog .form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.application.pf2e-mobile-target-dialog .form-footer button {
+  flex: 1 1 calc(33% - 6px);
+  min-width: 0;
+  min-height: 44px;
+  height: auto;
+  padding: 0 8px;
+  white-space: nowrap;
+  font-size: 0.875rem;
+}
 .pf2e-mobile-sheet .window-content {
   padding: 0 !important;
   margin: 0;

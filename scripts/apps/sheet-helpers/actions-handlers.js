@@ -7,6 +7,7 @@ import {
   promptStrikeSelection
 } from "./sheet-prompts.js";
 import { onUseConsumable } from "./inventory-handlers.js";
+import { prepareActionEffects, applyActionEffectPlan } from "./action-effects.js";
 
 // Strike, alternate-usage, trait-toggle, and ammunition handlers live in strike-handlers.js
 export {
@@ -132,6 +133,9 @@ export async function onUseAction(sheet, event, target) {
     return;
   }
 
+  const effectPrep = await prepareActionEffects(sheet, item);
+  if (effectPrep === false) return;
+
   // 2. If PF2e system action registry provides an action implementation (Action.use)
   const systemAction = game.pf2e?.actions?.get?.(actionSlug) ?? game.pf2e?.actions?.[actionSlug];
   if (systemAction) {
@@ -144,7 +148,9 @@ export async function onUseAction(sheet, event, target) {
     const isSelfAction = SELF_ACTION_SLUGS.has(actionSlug);
 
     let targetToken = null;
-    if (!isSelfAction) {
+    if (effectPrep.handledTargeting) {
+      targetToken = effectPrep.targetToken ?? null;
+    } else if (!isSelfAction) {
       // Targeted action: resolve the selected target or prompt for one
       targetToken = await resolveTargetForAction(sheet, item.name);
       if (targetToken === false) return; // User cancelled prompt
@@ -186,10 +192,12 @@ export async function onUseAction(sheet, event, target) {
     try {
       if (typeof systemAction.use === "function") {
         await systemAction.use(useOptions);
+        await applyActionEffectPlan(sheet, item, effectPrep);
         await sheet.render?.({ parts: ["header", "sheet"] });
         return;
       } else if (typeof systemAction === "function") {
         await systemAction(useOptions);
+        await applyActionEffectPlan(sheet, item, effectPrep);
         await sheet.render?.({ parts: ["header", "sheet"] });
         return;
       }
@@ -210,6 +218,7 @@ export async function onUseAction(sheet, event, target) {
     await item.toMessage(event);
   }
 
+  await applyActionEffectPlan(sheet, item, effectPrep);
   await sheet.render?.({ parts: ["header", "sheet"] });
 }
 
@@ -227,23 +236,31 @@ export async function onRollActionCheck(sheet, event, target) {
   const label = item?.name ?? actionSlug;
   const systemAction = game.pf2e?.actions?.get?.(actionSlug) ?? game.pf2e?.actions?.[actionSlug];
 
+  const effectPrep = item ? await prepareActionEffects(sheet, item) : { handledTargeting: false };
+  if (effectPrep === false) return;
+
   // 1. Resolve target: check active target or prompt user. Downtime activities (Earn Income, Craft, Subsist, ...)
   //    never aim at a creature, so they skip this.
   let targetToken = null;
-  const traits = [...(item?.system?.traits?.value ?? []), ...(systemAction?.traits ?? [])];
-  if (!traits.includes("downtime")) {
-    const currentTarget = Array.from(game.user?.targets ?? []).find(t => t.id);
-    if (currentTarget) {
-      targetToken = getTargetableToken(currentTarget.id) ?? currentTarget;
-    } else {
-      targetToken = await resolveTargetForAction(sheet, label);
-      if (targetToken === false) return; // User cancelled prompt
+  if (effectPrep.handledTargeting) {
+    targetToken = effectPrep.targetToken ?? null;
+  } else {
+    const traits = [...(item?.system?.traits?.value ?? []), ...(systemAction?.traits ?? [])];
+    if (!traits.includes("downtime")) {
+      const currentTarget = Array.from(game.user?.targets ?? []).find(t => t.id);
+      if (currentTarget) {
+        targetToken = getTargetableToken(currentTarget.id) ?? currentTarget;
+      } else {
+        targetToken = await resolveTargetForAction(sheet, label);
+        if (targetToken === false) return; // User cancelled prompt
+      }
     }
   }
 
   // Ensure origin token adapter is initialized
   getOriginToken(sheet.actor);
 
+  let cancelled = false;
   await PhysicalDiceManager.withPhysicalMode({
     title: label,
     target: targetToken,
@@ -269,7 +286,10 @@ export async function onRollActionCheck(sheet, event, target) {
           cost: v.cost
         }));
         const chosenVariant = await promptVariantSelection(sheet, label, variantList);
-        if (chosenVariant === false) return; // User cancelled prompt
+        if (chosenVariant === false) {
+          cancelled = true;
+          return; // User cancelled prompt
+        }
         if (chosenVariant) {
           useOptions.variant = chosenVariant;
         }
@@ -278,7 +298,10 @@ export async function onRollActionCheck(sheet, event, target) {
       // Check if action offers multiple statistics (e.g. Recall Knowledge)
       if (Array.isArray(systemAction.statistic) && systemAction.statistic.length > 1) {
         const chosenStat = await promptStatisticSelection(sheet, label, systemAction.statistic);
-        if (chosenStat === false) return; // User cancelled prompt
+        if (chosenStat === false) {
+          cancelled = true;
+          return; // User cancelled prompt
+        }
         if (chosenStat) {
           useOptions.statistic = chosenStat;
         }
@@ -319,7 +342,10 @@ export async function onRollActionCheck(sheet, event, target) {
       let selectedStrike = strikes[0];
       if (strikes.length > 1) {
         const chosen = await promptStrikeSelection(sheet, label, strikes);
-        if (chosen === false) return; // User cancelled prompt
+        if (chosen === false) {
+          cancelled = true;
+          return; // User cancelled prompt
+        }
         if (chosen) selectedStrike = chosen;
       }
 
@@ -337,6 +363,11 @@ export async function onRollActionCheck(sheet, event, target) {
       await item.toMessage(event);
     }
   }, sheet.rollMode === "physical");
+
+  if (!cancelled) {
+    await applyActionEffectPlan(sheet, item, effectPrep);
+    sheet.render?.({ parts: ["header", "sheet"] });
+  }
 }
 
 /**
