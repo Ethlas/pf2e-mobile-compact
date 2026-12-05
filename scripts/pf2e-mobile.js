@@ -4,6 +4,7 @@
 import { PF2eMobileSheet } from "./apps/mobile-sheet.js";
 import { isMobileDevice, isIOSDevice, isIPhoneDevice, shouldActivateMobile, getStoredRollMode, ensureSafeCanvasTokens, isMobileCanvasDisabled, setMobileCanvasDisabled, isCanvasSettingReloadSuppressed, applyMobileCanvasState as optimizeCanvasForMobile } from "./utils/sheet-utils.js";
 import { restoreChatElement } from "./apps/sheet-helpers/chat-handler.js";
+import { registerSpellEffectSocket, registerGmEffectUndoChatHook } from "./apps/sheet-helpers/spell-effects.js";
 import { migrateActorPropertyRunes } from "./apps/sheet-helpers/rune-handlers.js";
 import { ensureMobileViewButton } from "./utils/view-mode.js";
 import { getTargetableToken } from "./tokens/token-adapter.js";
@@ -930,6 +931,8 @@ Hooks.once("setup", () => {
 
 Hooks.once("ready", async () => {
   syncStylesheetState();
+  registerSpellEffectSocket();
+  registerGmEffectUndoChatHook();
 
   if (shouldActivateMobile()) {
     initMobileUI();

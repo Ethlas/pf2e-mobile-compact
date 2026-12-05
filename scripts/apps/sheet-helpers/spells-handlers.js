@@ -1,6 +1,7 @@
 import { PhysicalDiceManager } from "../../rolls/physical-dice-interceptor.js";
 import { setTargetToken } from "../../tokens/token-adapter.js";
 import { resolveTargetsForSpell, isMultiTargetOrAreaSpell, promptVariantSelection } from "./sheet-prompts.js";
+import { prepareSpellCastEffects, applySpellEffectToActors } from "./spell-effects.js";
 import { clamp, getGlyph, parseActionCostInfo } from "../../utils/sheet-utils.js";
 import { CompendiumPickerApp } from "../compendium-picker.js";
 
@@ -461,16 +462,24 @@ export async function onCastSpell(sheet, event, target) {
     }
   }
 
-  // Target prompt for attacks, targets, areas, or ranges (supports multi-target AoE, heightened rank, and Self)
+  // Target & spell-effect resolution (supports ally-in-range pre-selection, Bless self/aura, and single-target buffs)
   let targetToken = null;
-  const hasAttackTrait = spell.system.traits?.value?.includes("attack") || spell.traits?.has?.("attack");
-  const isMultiOrArea = isMultiTargetOrAreaSpell(spell, rank);
-  if (spell.system.target?.value || spell.system.range?.value || hasAttackTrait || isMultiOrArea) {
-    targetToken = await resolveTargetsForSpell(sheet, spell, `Cast ${spell.name}`, { castRank: rank });
-    if (targetToken === false) return; // Cancelled
+  let isMultiOrArea = isMultiTargetOrAreaSpell(spell, rank);
+  const effectPrep = await prepareSpellCastEffects(sheet, spell, rank);
+  if (effectPrep === false) return; // Cancelled
+
+  if (effectPrep.handledTargeting) {
+    targetToken = effectPrep.targetToken;
+    isMultiOrArea = effectPrep.isMultiOrArea;
+  } else {
+    const hasAttackTrait = spell.system.traits?.value?.includes("attack") || spell.traits?.has?.("attack");
+    if (spell.system.target?.value || spell.system.range?.value || hasAttackTrait || isMultiOrArea) {
+      targetToken = await resolveTargetsForSpell(sheet, spell, `Cast ${spell.name}`, { castRank: rank });
+      if (targetToken === false) return; // Cancelled
+    }
   }
 
-  if (targetToken?.id && !isMultiOrArea) {
+  if (targetToken?.id && !isMultiOrArea && !effectPrep.skipRetarget) {
     await setTargetToken(targetToken.id);
   }
 
@@ -490,7 +499,18 @@ export async function onCastSpell(sheet, event, target) {
     }, sheet.rollMode === "physical");
   }
 
-  sheet.render({ parts: ["sheet"] });
+  if (effectPrep.effectPlan?.applyEffect && effectPrep.effectPlan.recipients?.length > 0) {
+    await applySpellEffectToActors({
+      caster: sheet.actor,
+      spell,
+      effectDoc: effectPrep.effectPlan.effectDoc,
+      castRank: effectPrep.effectPlan.castRank,
+      recipients: effectPrep.effectPlan.recipients,
+      casterToken: sheet.token ?? null
+    });
+  }
+
+  sheet.render({ parts: ["header", "sheet"] });
 }
 
 /**

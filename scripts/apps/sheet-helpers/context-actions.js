@@ -5,6 +5,7 @@
 import { enrichDescriptionCached, getGlyph, parseActionCostInfo, PROFICIENCY_RANK_LETTERS, PROFICIENCY_RANK_NAMES } from "../../utils/sheet-utils.js";
 import { prepareElementalBlastsContext } from "./elemental-blast-handlers.js";
 import { prepareStrikesContext } from "./strike-handlers.js";
+import { itemDescriptionHasEffectLink } from "./action-effects.js";
 
 const PF2E_SKILL_SLUGS = new Set([
   "acrobatics",
@@ -247,10 +248,11 @@ export async function prepareActionsContext(actor, sheet, context) {
           (actionSlug && (e.system?.slug === actionSlug || e.system?.slug === `effect-${actionSlug}`));
       }));
 
-      const isUsable = !!selfEffect || !!item.system?.frequency || !!item.crafting;
       const isAttack = traits.includes("attack") || systemAction?.traits?.includes("attack");
       const isSkillStatistic = !!systemAction?.statistic || !!item.system?.statistic || KNOWN_SKILL_ACTION_SLUGS.has(itemSlug);
       const hasRoll = !selfEffect && (!!systemAction || isAttack || isSkillStatistic);
+      const hasEmbeddedEffect = !selfEffect && itemDescriptionHasEffectLink(item);
+      const isUsable = !!selfEffect || !!item.system?.frequency || !!item.crafting || (hasEmbeddedEffect && !hasRoll);
 
       let rawDescription = item.system?.description?.value ?? "";
       if (!rawDescription && systemAction?.description) {
