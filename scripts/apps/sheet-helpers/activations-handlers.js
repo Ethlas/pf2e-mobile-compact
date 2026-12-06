@@ -1,6 +1,7 @@
 import { PhysicalDiceManager } from "../../rolls/physical-dice-interceptor.js";
 import { setTargetToken } from "../../tokens/token-adapter.js";
 import { resolveTargetsForSpell, isMultiTargetOrAreaSpell, promptSpontaneousSlotSelection } from "./sheet-prompts.js";
+import { prepareSpellCastEffects, applySpellEffectToActors } from "./spell-effects.js";
 import { clamp } from "../../utils/sheet-utils.js";
 import { isItemSpellcastingEntry } from "./context-activations.js";
 
@@ -91,6 +92,19 @@ async function setActorStaffCharges(actor, staffInfo, nextVal) {
   return clamped;
 }
 
+async function applyPreparedEffectPlan(sheet, spell, effectPrep) {
+  if (effectPrep?.effectPlan?.applyEffect && effectPrep.effectPlan.recipients?.length > 0) {
+    await applySpellEffectToActors({
+      caster: sheet.actor,
+      spell,
+      effectDoc: effectPrep.effectPlan.effectDoc,
+      castRank: effectPrep.effectPlan.castRank,
+      recipients: effectPrep.effectPlan.recipients,
+      casterToken: sheet.token ?? null
+    });
+  }
+}
+
 /**
  * Action handler: Cast a spell from a Staff (Cantrip, Pure Charges, or 1 Charge + Spontaneous Slot).
  * @param {object} sheet
@@ -120,13 +134,21 @@ export async function onCastStaffSpell(sheet, event, target) {
   // 1. CANTRIPS (0 charges, cast at will)
   if (rank === 0 || spell.isCantrip) {
     let targetToken = null;
-    const hasAttackTrait = spell.system?.traits?.value?.includes("attack") || spell.traits?.has?.("attack");
-    const isMultiOrArea = isMultiTargetOrAreaSpell(spell);
-    if (spell.system?.target?.value || spell.system?.range?.value || hasAttackTrait || isMultiOrArea) {
-      targetToken = await resolveTargetsForSpell(sheet, spell, `Cast ${spell.name}`);
-      if (targetToken === false) return; // Cancelled by user
+    let isMultiOrArea = isMultiTargetOrAreaSpell(spell);
+    const effectPrep = await prepareSpellCastEffects(sheet, spell, 0);
+    if (effectPrep === false) return;
+
+    if (effectPrep.handledTargeting) {
+      targetToken = effectPrep.targetToken;
+      isMultiOrArea = effectPrep.isMultiOrArea;
+    } else {
+      const hasAttackTrait = spell.system?.traits?.value?.includes("attack") || spell.traits?.has?.("attack");
+      if (spell.system?.target?.value || spell.system?.range?.value || hasAttackTrait || isMultiOrArea) {
+        targetToken = await resolveTargetsForSpell(sheet, spell, `Cast ${spell.name}`);
+        if (targetToken === false) return; // Cancelled by user
+      }
     }
-    if (targetToken?.id && !isMultiOrArea) {
+    if (targetToken?.id && !isMultiOrArea && !effectPrep.skipRetarget) {
       await setTargetToken(targetToken.id);
     }
 
@@ -137,7 +159,8 @@ export async function onCastStaffSpell(sheet, event, target) {
     }, async () => {
       await spell.toMessage(null, { actualCast: true, rollMode: sheet.rollMode, data: { castRank: 0 } });
     }, sheet.rollMode === "physical");
-    sheet.render({ parts: ["sheet"] });
+    await applyPreparedEffectPlan(sheet, spell, effectPrep);
+    sheet.render({ parts: ["header", "sheet"] });
     return;
   }
 
@@ -197,17 +220,25 @@ export async function onCastStaffSpell(sheet, event, target) {
     }
   }
 
-  // 4. TARGET RESOLUTION (Only prompted after passing resource & slot selection checks)
+  // 4. TARGET & EFFECT RESOLUTION (Only prompted after passing resource & slot selection checks)
   let targetToken = null;
   const effectiveRank = selectedSpontSlot?.rank ?? rank;
-  const hasAttackTrait = spell.system?.traits?.value?.includes("attack") || spell.traits?.has?.("attack");
-  const isMultiOrArea = isMultiTargetOrAreaSpell(spell, effectiveRank);
-  if (spell.system?.target?.value || spell.system?.range?.value || hasAttackTrait || isMultiOrArea) {
-    targetToken = await resolveTargetsForSpell(sheet, spell, `Cast ${spell.name}`, { castRank: effectiveRank });
-    if (targetToken === false) return; // Cancelled by user
+  let isMultiOrArea = isMultiTargetOrAreaSpell(spell, effectiveRank);
+  const effectPrep = await prepareSpellCastEffects(sheet, spell, effectiveRank);
+  if (effectPrep === false) return;
+
+  if (effectPrep.handledTargeting) {
+    targetToken = effectPrep.targetToken;
+    isMultiOrArea = effectPrep.isMultiOrArea;
+  } else {
+    const hasAttackTrait = spell.system?.traits?.value?.includes("attack") || spell.traits?.has?.("attack");
+    if (spell.system?.target?.value || spell.system?.range?.value || hasAttackTrait || isMultiOrArea) {
+      targetToken = await resolveTargetsForSpell(sheet, spell, `Cast ${spell.name}`, { castRank: effectiveRank });
+      if (targetToken === false) return; // Cancelled by user
+    }
   }
 
-  if (targetToken?.id && !isMultiOrArea) {
+  if (targetToken?.id && !isMultiOrArea && !effectPrep.skipRetarget) {
     await setTargetToken(targetToken.id);
   }
 
@@ -226,8 +257,9 @@ export async function onCastStaffSpell(sheet, event, target) {
       await spell.toMessage(null, { actualCast: true, rollMode: sheet.rollMode, data: { castRank: rank } });
     }, sheet.rollMode === "physical");
 
+    await applyPreparedEffectPlan(sheet, spell, effectPrep);
     ui.notifications?.info?.(`Expended 1 staff charge and 1 Rank ${selectedSpontSlot.rank} slot from ${selectedSpontSlot.entryName}.`);
-    sheet.render({ parts: ["sheet"] });
+    sheet.render({ parts: ["header", "sheet"] });
     return;
   }
 
@@ -242,8 +274,9 @@ export async function onCastStaffSpell(sheet, event, target) {
     await spell.toMessage(null, { actualCast: true, rollMode: sheet.rollMode, data: { castRank: rank } });
   }, sheet.rollMode === "physical");
 
+  await applyPreparedEffectPlan(sheet, spell, effectPrep);
   ui.notifications?.info?.(`Expended ${chargeCost} staff charges (Remaining: ${remainingCharges}).`);
-  sheet.render({ parts: ["sheet"] });
+  sheet.render({ parts: ["header", "sheet"] });
 }
 
 /**
@@ -301,11 +334,21 @@ export async function onCastItemSpell(sheet, event, target) {
     ?? entry?.spells?.contents?.[0];
   const embeddedSpell = item.system?.spell ?? fallbackSpell ?? item;
   const spellName = item.system?.spell?.name ?? item.name;
-  const isMultiOrArea = isMultiTargetOrAreaSpell(embeddedSpell);
-  const targetToken = await resolveTargetsForSpell(sheet, embeddedSpell, `Cast ${spellName}`);
-  if (targetToken === false) return; // Cancelled
+  const itemSpellRank = embeddedSpell?.rank ?? embeddedSpell?.system?.level?.value;
+  let targetToken = null;
+  let isMultiOrArea = isMultiTargetOrAreaSpell(embeddedSpell, itemSpellRank);
+  const effectPrep = await prepareSpellCastEffects(sheet, embeddedSpell, itemSpellRank);
+  if (effectPrep === false) return;
 
-  if (targetToken?.id && !isMultiOrArea) {
+  if (effectPrep.handledTargeting) {
+    targetToken = effectPrep.targetToken;
+    isMultiOrArea = effectPrep.isMultiOrArea;
+  } else {
+    targetToken = await resolveTargetsForSpell(sheet, embeddedSpell, `Cast ${spellName}`);
+    if (targetToken === false) return; // Cancelled
+  }
+
+  if (targetToken?.id && !isMultiOrArea && !effectPrep.skipRetarget) {
     await setTargetToken(targetToken.id);
   }
 
@@ -330,7 +373,8 @@ export async function onCastItemSpell(sheet, event, target) {
     }
   }, sheet.rollMode === "physical");
 
-  sheet.render({ parts: ["sheet"] });
+  await applyPreparedEffectPlan(sheet, embeddedSpell, effectPrep);
+  sheet.render({ parts: ["header", "sheet"] });
 }
 
 /**

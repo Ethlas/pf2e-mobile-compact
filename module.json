@@ -34,6 +34,7 @@
   "esmodules": [
     "scripts/pf2e-mobile.js"
   ],
+  "socket": true,
   "styles": [
     "styles/pf2e-mobile.css",
     "styles/kingdom.css"
