@@ -2,6 +2,7 @@ import { hasKingdomData, getKingdomName } from "../../kingdom/kingdom-handlers.j
 import { collectSceneCandidateTokens } from "./sheet-prompts.js";
 import { isIPhoneDevice, isMobileCanvasDisabled, getHpState, isPhysicalDiceActive, getDiceEntryMethod } from "../../utils/sheet-utils.js";
 import { isMobileAudioDisabled } from "../../audio/mobile-audio.js";
+import { prepareInitiativeOptions } from "./initiative-handlers.js";
 
 /**
  * Prepares header dashboard data: HP, shield, defenses, initiative, targets, owned characters, and focus.
@@ -122,7 +123,9 @@ export function prepareHeaderContext(actor, sheet, context) {
 
   context.initiative = {
     mod: initMod,
-    value: hasRolledInit ? combatant.initiative : null
+    value: hasRolledInit ? combatant.initiative : null,
+    // Statistics to roll initiative with, for the header dropdown
+    options: prepareInitiativeOptions(actor)
   };
 
   context.combat = {

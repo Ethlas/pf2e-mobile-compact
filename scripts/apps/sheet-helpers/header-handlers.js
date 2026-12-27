@@ -122,22 +122,6 @@ export async function onSetDirectTempHP(sheet, event, target) {
 }
 
 /**
- * Action handler: Roll Perception check or Initiative roll from perception dropdown.
- * @param {object} sheet
- * @param {Event} event
- * @param {HTMLSelectElement} target
- */
-export async function onRollPerceptionOrInitiative(sheet, event, target) {
-  const choice = target.value;
-  target.selectedIndex = 0;
-  if (choice === "perception") {
-    return onRollPerception(sheet, event, target);
-  } else if (choice === "initiative") {
-    return onRollInitiative(sheet, event, target);
-  }
-}
-
-/**
  * Action handler: apply damage to HP using PF2e's native system calculation.
  * @param {object} sheet
  * @param {Event} event
@@ -272,58 +256,6 @@ export async function onRollPerception(sheet, event, target) {
       await sheet.actor.perception.roll({ event });
     } else if (typeof sheet.actor.rollPerception === "function") {
       await sheet.actor.rollPerception({ event });
-    }
-  }, sheet.rollMode === "physical");
-}
-
-/**
- * Action handler: roll Initiative check and add to combat when combat is active.
- * @param {object} sheet
- * @param {Event} event
- * @param {HTMLElement} target
- */
-export async function onRollInitiative(sheet, event, target) {
-  const combat = game.combat;
-  let combatant = combat ? combat.combatants.find(c => c.actor?.id === sheet.actor.id || c.actor === sheet.actor) : null;
-
-  if (combat && !combatant) {
-    const scene = combat.scene ?? canvas?.scene ?? game.scenes.viewed ?? game.scenes.active;
-    const tokenDoc = sheet.token ?? sheet.actor.getActiveTokens(true, true)[0] ?? sheet.actor.getActiveTokens()[0]?.document ?? scene?.tokens?.find(t => t.actorId === sheet.actor.id) ?? null;
-
-    if (tokenDoc) {
-      const created = await combat.createEmbeddedDocuments("Combatant", [{
-        tokenId: tokenDoc.id,
-        actorId: sheet.actor.id,
-        sceneId: scene?.id ?? tokenDoc.scene?.id,
-        hidden: tokenDoc.hidden ?? false
-      }]);
-      combatant = created[0] ?? null;
-    } else {
-      try {
-        const created = await combat.createEmbeddedDocuments("Combatant", [{
-          actorId: sheet.actor.id,
-          sceneId: scene?.id,
-          hidden: false
-        }]);
-        combatant = created[0] ?? null;
-      } catch {
-        ui.notifications?.warn?.(`No token found on scene for ${sheet.actor.name}.`);
-      }
-    }
-  }
-
-  await PhysicalDiceManager.withPhysicalMode({
-    title: "Initiative Check",
-    actor: sheet.actor
-  }, async () => {
-    if (typeof sheet.actor.initiative?.roll === "function" && combat) {
-      await sheet.actor.initiative.roll({ event, combatant: combatant || undefined });
-    } else if (typeof sheet.actor.initiative?.statistic?.roll === "function") {
-      await sheet.actor.initiative.statistic.roll({ event });
-    } else if (typeof sheet.actor.rollInitiative === "function") {
-      await sheet.actor.rollInitiative({ createCombatants: true, initiativeOptions: { event } });
-    } else if (typeof sheet.actor.perception?.roll === "function") {
-      await sheet.actor.perception.roll({ event });
     }
   }, sheet.rollMode === "physical");
 }
