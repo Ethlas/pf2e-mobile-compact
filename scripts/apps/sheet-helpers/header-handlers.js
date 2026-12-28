@@ -6,14 +6,31 @@ import { promptMultiTargetSelection } from "./sheet-prompts.js";
 import { setMobileViewEnabled } from "../../utils/view-mode.js";
 
 /**
- * Action handler: Apply delta damage (-) or heal (+) from the left-hand delta input.
+ * Handles an HP box without a usable value. The HP boxes are number inputs: for text that is not a
+ * number (e.g. "+5" or "5-" in browsers that let you type it) the browser reports an empty value
+ * and flags the input as `badInput`. Then the text is dropped, the header is drawn again so the box
+ * shows the real value, and the user is told why nothing happened. A box that is simply empty is
+ * left alone.
+ * @param {object} sheet
+ * @param {HTMLInputElement} target
+ */
+function rejectEmptyHPInput(sheet, target) {
+  if (!target.validity?.badInput) return;
+  target.value = "";
+  ui.notifications?.warn("Enter a whole number, for example 5 or -5.");
+  sheet.render({ parts: ["header"] });
+}
+
+/**
+ * Action handler: Apply damage (a negative number) or healing (a positive number) from the
+ * left-hand delta input.
  * @param {object} sheet
  * @param {Event} event
  * @param {HTMLInputElement} target
  */
 export async function onApplyDeltaHP(sheet, event, target) {
   const raw = (target.value ?? "").trim();
-  if (!raw) return;
+  if (!raw) return rejectEmptyHPInput(sheet, target);
 
   const tokenDoc = sheet.token ?? sheet.actor.getActiveTokens(true, true)[0] ?? sheet.actor.getActiveTokens()[0]?.document ?? null;
   let delta = 0;
@@ -29,9 +46,8 @@ export async function onApplyDeltaHP(sheet, event, target) {
       await sheet.actor.update({ "system.attributes.hp.value": newHP });
     }
   } else {
-    // When no '-' is set (e.g. "5" or "+5"), add health
-    const cleanStr = raw.startsWith("+") ? raw.slice(1) : raw;
-    delta = parseInt(cleanStr, 10);
+    // No '-' in front (e.g. "5"): add health
+    delta = parseInt(raw, 10);
     if (isNaN(delta) || delta <= 0) { target.value = ""; return; }
     if (typeof sheet.actor.applyDamage === "function") {
       await sheet.actor.applyDamage({ damage: -delta, token: tokenDoc, final: true });
@@ -47,29 +63,21 @@ export async function onApplyDeltaHP(sheet, event, target) {
 }
 
 /**
- * Action handler: Directly set HP or apply +/- delta to current HP.
+ * Action handler: Directly set HP (a number), or take an amount off the current HP (a negative
+ * number, e.g. -5). A number input never yields a leading "+", so adding goes through the delta box.
  * @param {object} sheet
  * @param {Event} event
  * @param {HTMLInputElement} target
  */
 export async function onSetDirectHP(sheet, event, target) {
   const raw = (target.value ?? "").trim();
-  if (!raw) return;
+  if (!raw) return rejectEmptyHPInput(sheet, target);
 
   const tokenDoc = sheet.token ?? sheet.actor.getActiveTokens(true, true)[0] ?? sheet.actor.getActiveTokens()[0]?.document ?? null;
   const hp = sheet.actor.system.attributes.hp;
   const maxHP = hp?.max ?? 999;
 
-  if (raw.startsWith("+")) {
-    const delta = parseInt(raw.slice(1), 10);
-    if (!isNaN(delta) && delta > 0) {
-      if (typeof sheet.actor.applyDamage === "function") {
-        await sheet.actor.applyDamage({ damage: -delta, token: tokenDoc, final: true });
-      } else {
-        await sheet.actor.update({ "system.attributes.hp.value": clamp((hp.value ?? 0) + delta, 0, maxHP) });
-      }
-    }
-  } else if (raw.startsWith("-")) {
+  if (raw.startsWith("-")) {
     const delta = parseInt(raw.slice(1), 10);
     if (!isNaN(delta) && delta > 0) {
       if (typeof sheet.actor.applyDamage === "function") {
@@ -90,23 +98,18 @@ export async function onSetDirectHP(sheet, event, target) {
 }
 
 /**
- * Action handler: Directly set Temp HP or apply +/- delta to Temp HP.
+ * Action handler: Directly set Temp HP (a number), or take an amount off it (a negative number).
  * @param {object} sheet
  * @param {Event} event
  * @param {HTMLInputElement} target
  */
 export async function onSetDirectTempHP(sheet, event, target) {
   const raw = (target.value ?? "").trim();
-  if (!raw) return;
+  if (!raw) return rejectEmptyHPInput(sheet, target);
 
   const currentTemp = sheet.actor.system.attributes.hp?.temp ?? 0;
 
-  if (raw.startsWith("+")) {
-    const delta = parseInt(raw.slice(1), 10);
-    if (!isNaN(delta) && delta > 0) {
-      await sheet.actor.update({ "system.attributes.hp.temp": currentTemp + delta });
-    }
-  } else if (raw.startsWith("-")) {
+  if (raw.startsWith("-")) {
     const delta = parseInt(raw.slice(1), 10);
     if (!isNaN(delta) && delta > 0) {
       await sheet.actor.update({ "system.attributes.hp.temp": Math.max(0, currentTemp - delta) });

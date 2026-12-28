@@ -93,8 +93,9 @@ The persistent header gives you instant visibility and one-tap control over your
   - **Quick HP Delta (`±Amt`)**: Type `5` to heal 5 HP, or `-12` to deduct 12 damage instantly.
   - **Direct HP / Temp HP**: Tap to edit current HP or temporary HP directly.
   - **Shield Badge**: Displays current Shield HP and Hardness (`🛡️ 20/20`).
-  - **Defenses**: One-tap buttons for Armor Class (AC), Fortitude save, Reflex save, and Will save.
-  - **Perception & Initiative**: Dropdown to roll Perception checks or roll Initiative with combat status indicators.
+  - **Defenses**: Armor Class (AC) next to the HP boxes, and one-tap buttons for the Fortitude, Reflex, and Will saves.
+  - **Perception**: One-tap button to roll a Perception check.
+  - **Initiative**: Dropdown to roll Initiative with Perception or a skill, with combat status indicators. The **Initiative Dropdown Skills** setting (per user) picks the skills listed; "Other skill..." offers all of them.
 
 ---
 

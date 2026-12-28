@@ -806,6 +806,12 @@ body.pf2e-mobile-active select:not(:is(.pf2e-mobile-sheet, .pf2e-mobile-compendi
   -webkit-appearance: none;
   margin: 0;
 }
+/* Text a number input does not accept (e.g. "5-", or "+5" in some browsers) gives an empty value. In the ±Amt
+   box that fires no change event (empty before, empty after), so the handler cannot react: mark the box instead */
+.pf2e-mobile-sheet .mobile-header-dashboard .hp-delta-input:invalid {
+  border-color: var(--m-danger-border);
+  color: var(--m-danger-text);
+}
 .pf2e-mobile-sheet .mobile-header-dashboard .hp-delta-input::placeholder {
   color: var(--m-text-dim);
   font-size: 0.8125rem;

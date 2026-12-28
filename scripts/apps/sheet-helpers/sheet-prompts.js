@@ -524,9 +524,11 @@ export async function promptVariantSelection(sheet, actionLabel, variants) {
  * @param {object} sheet - Application instance
  * @param {string} actionLabel
  * @param {Array<string>} statistics
+ * @param {(slug: string) => number|null} [getModifier] - Gives the modifier to show for a statistic,
+ *   when that is not the statistic's own (initiative has its own bonuses). Default: the statistic's modifier.
  * @returns {Promise<string|false>} Selected statistic slug, or false if cancelled.
  */
-export async function promptStatisticSelection(sheet, actionLabel, statistics) {
+export async function promptStatisticSelection(sheet, actionLabel, statistics, getModifier) {
   if (!statistics || statistics.length === 0) return null;
   if (statistics.length === 1) return statistics[0];
 
@@ -535,7 +537,7 @@ export async function promptStatisticSelection(sheet, actionLabel, statistics) {
     const optionsHtml = statistics
       .map((statKey, i) => {
         const stat = sheet.actor.getStatistic?.(statKey) ?? sheet.actor.skills?.[statKey];
-        const mod = stat?.totalModifier ?? stat?.mod ?? stat?.check?.mod;
+        const mod = getModifier?.(statKey) ?? stat?.totalModifier ?? stat?.mod ?? stat?.check?.mod;
         const sign = typeof mod === "number" ? (mod >= 0 ? `+${mod}` : `${mod}`) : "";
         const skillConfig = CONFIG.PF2E?.skills?.[statKey];
         const rawLabel = stat?.label ?? (typeof skillConfig === "object" ? skillConfig?.label : skillConfig) ?? statKey;

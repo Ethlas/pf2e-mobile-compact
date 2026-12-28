@@ -10,11 +10,42 @@ import { promptStatisticSelection } from "./sheet-prompts.js";
  * the modifier, the roll and the encounter update all stay pf2e's (`actor.initiative.roll`).
  */
 
-/** The statistics offered directly in the dropdown, most used first. The rest is behind "Other". */
-const QUICK_INITIATIVE_STATISTICS = ["perception", "stealth", "deception"];
+/** Key of the per-user setting that holds the skills offered directly in the dropdown. */
+export const INITIATIVE_SKILLS_SETTING = "initiativeSkills";
+
+/** The setting's default: the skills most used for initiative after Perception. */
+export const DEFAULT_INITIATIVE_SKILLS = ["stealth", "deception"];
 
 /** Value of the dropdown option that opens the dialog with all skills. */
 const OTHER_INITIATIVE_OPTION = "other";
+
+/**
+ * Choices of the setting: pf2e's skills, slug -> label. The labels are pf2e's translation keys;
+ * Foundry's settings form translates them when it shows the choices.
+ * @returns {Record<string, string>}
+ */
+export function getInitiativeSkillChoices() {
+  return Object.fromEntries(Object.entries(CONFIG.PF2E?.skills ?? {}).map(([slug, skill]) => {
+    const label = typeof skill === "object" ? skill?.label : skill;
+    return [slug, typeof label === "string" ? label : slug];
+  }));
+}
+
+/**
+ * The skills to offer directly in the dropdown: the ones picked in the setting, in pf2e's own
+ * skill order. Perception always comes first and is not part of the setting.
+ * @returns {string[]}
+ */
+function getQuickInitiativeSkills() {
+  let picked = DEFAULT_INITIATIVE_SKILLS;
+  try {
+    picked = Array.from(game.settings.get("pf2e-mobile-compact", INITIATIVE_SKILLS_SETTING) ?? []);
+  } catch {
+    // Setting not registered (yet): keep the default
+  }
+  const order = Object.keys(CONFIG.PF2E?.skills ?? {});
+  return order.length ? order.filter(slug => picked.includes(slug)) : picked;
+}
 
 /**
  * Formats a modifier with its sign, e.g. 7 -> "+7", -1 -> "-1".
@@ -26,16 +57,44 @@ function signed(mod) {
 }
 
 /**
- * Builds the options of the header's initiative dropdown: one per quick statistic, with pf2e's own
- * label and modifier for it.
+ * The modifier pf2e would roll initiative with if the given statistic were the actor's initiative
+ * statistic. That is not the statistic's own modifier: pf2e adds what applies to initiative only
+ * (e.g. the Incredible Initiative feat, or the penalty of ponderous armor).
+ *
+ * Nothing is calculated here. pf2e builds `actor.initiative` (its `ActorInitiative`) from a
+ * statistic slug; the same class is asked to build one for another slug, and its `mod` is read.
+ * Building it changes nothing on the actor. If that fails, the statistic's own modifier is used.
+ * @param {object} actor
+ * @param {string} slug - "perception" or a skill slug
+ * @returns {number|null} the modifier, or null when the actor does not have the statistic
+ */
+export function getInitiativeModifier(actor, slug) {
+  const stat = actor.getStatistic?.(slug) ?? (slug === "perception" ? actor.perception : actor.skills?.[slug]);
+  if (!stat) return null;
+  const current = actor.initiative;
+  try {
+    if (current && actor.system?.initiative?.statistic === slug && Number.isFinite(current.mod)) return current.mod;
+    if (current) {
+      const mod = new current.constructor(actor, { statistic: slug, tiebreakPriority: current.tiebreakPriority }).mod;
+      if (Number.isFinite(mod)) return mod;
+    }
+  } catch (err) {
+    console.warn("PF2e Mobile Sheet | Could not get the initiative modifier for", slug, err);
+  }
+  return stat.mod ?? stat.check?.mod ?? stat.totalModifier ?? 0;
+}
+
+/**
+ * Builds the options of the header's initiative dropdown: Perception and the skills picked in the
+ * setting, each with pf2e's own label and the modifier initiative is rolled with for it.
  * @param {object} actor
  * @returns {Array<{slug: string, label: string, mod: string}>}
  */
 export function prepareInitiativeOptions(actor) {
-  return QUICK_INITIATIVE_STATISTICS.flatMap(slug => {
+  return ["perception", ...getQuickInitiativeSkills()].flatMap(slug => {
     const stat = actor.getStatistic?.(slug) ?? (slug === "perception" ? actor.perception : actor.skills?.[slug]);
-    if (!stat) return [];
-    const mod = stat.mod ?? stat.check?.mod ?? stat.totalModifier ?? 0;
+    const mod = getInitiativeModifier(actor, slug);
+    if (!stat || mod === null) return [];
     const label = typeof stat.label === "string" ? game.i18n.localize(stat.label) : slug;
     return [{ slug, label, mod: signed(mod) }];
   });
@@ -51,7 +110,7 @@ export function prepareInitiativeOptions(actor) {
 async function resolveInitiativeStatistic(sheet, choice) {
   const skills = Object.keys(CONFIG.PF2E?.skills ?? {});
   if (choice === OTHER_INITIATIVE_OPTION) {
-    return (await promptStatisticSelection(sheet, "Initiative", skills)) || null;
+    return (await promptStatisticSelection(sheet, "Initiative", skills, slug => getInitiativeModifier(sheet.actor, slug))) || null;
   }
   return choice === "perception" || skills.includes(choice) ? choice : null;
 }
