@@ -6,14 +6,31 @@ import { promptMultiTargetSelection } from "./sheet-prompts.js";
 import { setMobileViewEnabled } from "../../utils/view-mode.js";
 
 /**
- * Action handler: Apply delta damage (-) or heal (+) from the left-hand delta input.
+ * Handles an HP box without a usable value. The HP boxes are number inputs: for text that is not a
+ * number (e.g. "+5" or "5-" in browsers that let you type it) the browser reports an empty value
+ * and flags the input as `badInput`. Then the text is dropped, the header is drawn again so the box
+ * shows the real value, and the user is told why nothing happened. A box that is simply empty is
+ * left alone.
+ * @param {object} sheet
+ * @param {HTMLInputElement} target
+ */
+function rejectEmptyHPInput(sheet, target) {
+  if (!target.validity?.badInput) return;
+  target.value = "";
+  ui.notifications?.warn("Enter a whole number, for example 5 or -5.");
+  sheet.render({ parts: ["header"] });
+}
+
+/**
+ * Action handler: Apply damage (a negative number) or healing (a positive number) from the
+ * left-hand delta input.
  * @param {object} sheet
  * @param {Event} event
  * @param {HTMLInputElement} target
  */
 export async function onApplyDeltaHP(sheet, event, target) {
   const raw = (target.value ?? "").trim();
-  if (!raw) return;
+  if (!raw) return rejectEmptyHPInput(sheet, target);
 
   const tokenDoc = sheet.token ?? sheet.actor.getActiveTokens(true, true)[0] ?? sheet.actor.getActiveTokens()[0]?.document ?? null;
   let delta = 0;
@@ -29,9 +46,8 @@ export async function onApplyDeltaHP(sheet, event, target) {
       await sheet.actor.update({ "system.attributes.hp.value": newHP });
     }
   } else {
-    // When no '-' is set (e.g. "5" or "+5"), add health
-    const cleanStr = raw.startsWith("+") ? raw.slice(1) : raw;
-    delta = parseInt(cleanStr, 10);
+    // No '-' in front (e.g. "5"): add health
+    delta = parseInt(raw, 10);
     if (isNaN(delta) || delta <= 0) { target.value = ""; return; }
     if (typeof sheet.actor.applyDamage === "function") {
       await sheet.actor.applyDamage({ damage: -delta, token: tokenDoc, final: true });
@@ -47,29 +63,21 @@ export async function onApplyDeltaHP(sheet, event, target) {
 }
 
 /**
- * Action handler: Directly set HP or apply +/- delta to current HP.
+ * Action handler: Directly set HP (a number), or take an amount off the current HP (a negative
+ * number, e.g. -5). A number input never yields a leading "+", so adding goes through the delta box.
  * @param {object} sheet
  * @param {Event} event
  * @param {HTMLInputElement} target
  */
 export async function onSetDirectHP(sheet, event, target) {
   const raw = (target.value ?? "").trim();
-  if (!raw) return;
+  if (!raw) return rejectEmptyHPInput(sheet, target);
 
   const tokenDoc = sheet.token ?? sheet.actor.getActiveTokens(true, true)[0] ?? sheet.actor.getActiveTokens()[0]?.document ?? null;
   const hp = sheet.actor.system.attributes.hp;
   const maxHP = hp?.max ?? 999;
 
-  if (raw.startsWith("+")) {
-    const delta = parseInt(raw.slice(1), 10);
-    if (!isNaN(delta) && delta > 0) {
-      if (typeof sheet.actor.applyDamage === "function") {
-        await sheet.actor.applyDamage({ damage: -delta, token: tokenDoc, final: true });
-      } else {
-        await sheet.actor.update({ "system.attributes.hp.value": clamp((hp.value ?? 0) + delta, 0, maxHP) });
-      }
-    }
-  } else if (raw.startsWith("-")) {
+  if (raw.startsWith("-")) {
     const delta = parseInt(raw.slice(1), 10);
     if (!isNaN(delta) && delta > 0) {
       if (typeof sheet.actor.applyDamage === "function") {
@@ -90,23 +98,18 @@ export async function onSetDirectHP(sheet, event, target) {
 }
 
 /**
- * Action handler: Directly set Temp HP or apply +/- delta to Temp HP.
+ * Action handler: Directly set Temp HP (a number), or take an amount off it (a negative number).
  * @param {object} sheet
  * @param {Event} event
  * @param {HTMLInputElement} target
  */
 export async function onSetDirectTempHP(sheet, event, target) {
   const raw = (target.value ?? "").trim();
-  if (!raw) return;
+  if (!raw) return rejectEmptyHPInput(sheet, target);
 
   const currentTemp = sheet.actor.system.attributes.hp?.temp ?? 0;
 
-  if (raw.startsWith("+")) {
-    const delta = parseInt(raw.slice(1), 10);
-    if (!isNaN(delta) && delta > 0) {
-      await sheet.actor.update({ "system.attributes.hp.temp": currentTemp + delta });
-    }
-  } else if (raw.startsWith("-")) {
+  if (raw.startsWith("-")) {
     const delta = parseInt(raw.slice(1), 10);
     if (!isNaN(delta) && delta > 0) {
       await sheet.actor.update({ "system.attributes.hp.temp": Math.max(0, currentTemp - delta) });
@@ -119,22 +122,6 @@ export async function onSetDirectTempHP(sheet, event, target) {
   }
 
   sheet.render({ parts: ["header"] });
-}
-
-/**
- * Action handler: Roll Perception check or Initiative roll from perception dropdown.
- * @param {object} sheet
- * @param {Event} event
- * @param {HTMLSelectElement} target
- */
-export async function onRollPerceptionOrInitiative(sheet, event, target) {
-  const choice = target.value;
-  target.selectedIndex = 0;
-  if (choice === "perception") {
-    return onRollPerception(sheet, event, target);
-  } else if (choice === "initiative") {
-    return onRollInitiative(sheet, event, target);
-  }
 }
 
 /**
@@ -272,58 +259,6 @@ export async function onRollPerception(sheet, event, target) {
       await sheet.actor.perception.roll({ event });
     } else if (typeof sheet.actor.rollPerception === "function") {
       await sheet.actor.rollPerception({ event });
-    }
-  }, sheet.rollMode === "physical");
-}
-
-/**
- * Action handler: roll Initiative check and add to combat when combat is active.
- * @param {object} sheet
- * @param {Event} event
- * @param {HTMLElement} target
- */
-export async function onRollInitiative(sheet, event, target) {
-  const combat = game.combat;
-  let combatant = combat ? combat.combatants.find(c => c.actor?.id === sheet.actor.id || c.actor === sheet.actor) : null;
-
-  if (combat && !combatant) {
-    const scene = combat.scene ?? canvas?.scene ?? game.scenes.viewed ?? game.scenes.active;
-    const tokenDoc = sheet.token ?? sheet.actor.getActiveTokens(true, true)[0] ?? sheet.actor.getActiveTokens()[0]?.document ?? scene?.tokens?.find(t => t.actorId === sheet.actor.id) ?? null;
-
-    if (tokenDoc) {
-      const created = await combat.createEmbeddedDocuments("Combatant", [{
-        tokenId: tokenDoc.id,
-        actorId: sheet.actor.id,
-        sceneId: scene?.id ?? tokenDoc.scene?.id,
-        hidden: tokenDoc.hidden ?? false
-      }]);
-      combatant = created[0] ?? null;
-    } else {
-      try {
-        const created = await combat.createEmbeddedDocuments("Combatant", [{
-          actorId: sheet.actor.id,
-          sceneId: scene?.id,
-          hidden: false
-        }]);
-        combatant = created[0] ?? null;
-      } catch {
-        ui.notifications?.warn?.(`No token found on scene for ${sheet.actor.name}.`);
-      }
-    }
-  }
-
-  await PhysicalDiceManager.withPhysicalMode({
-    title: "Initiative Check",
-    actor: sheet.actor
-  }, async () => {
-    if (typeof sheet.actor.initiative?.roll === "function" && combat) {
-      await sheet.actor.initiative.roll({ event, combatant: combatant || undefined });
-    } else if (typeof sheet.actor.initiative?.statistic?.roll === "function") {
-      await sheet.actor.initiative.statistic.roll({ event });
-    } else if (typeof sheet.actor.rollInitiative === "function") {
-      await sheet.actor.rollInitiative({ createCombatants: true, initiativeOptions: { event } });
-    } else if (typeof sheet.actor.perception?.roll === "function") {
-      await sheet.actor.perception.roll({ event });
     }
   }, sheet.rollMode === "physical");
 }

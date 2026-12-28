@@ -118,28 +118,30 @@
     </div>
   </div>
   {{else}}
-  <!-- Row 2: Consolidated HP & Temp HP Streamlined Controls -->
+  <!-- Row 2: Consolidated HP & Temp HP Streamlined Controls, Shield & AC -->
+  {{!-- With a shield the row holds five boxes, so the HP and Temp HP pills put their label above the value
+        (m-flex-col) instead of in front of it; otherwise they do not fit on a phone. --}}
   <div class="m-flex-row m-align-center m-justify-between m-gap-4">
     <!-- Quick Delta Box (+/-) on Left -->
     <div class="hp-delta-group m-flex-row m-align-center m-justify-center">
-      <input type="text" class="hp-delta-input header-item m-compact m-bold" data-change-action="applyDeltaHP" placeholder="±Amt" title="Enter heal amount or -damage (e.g. 5 to heal, -5 for damage)" aria-label="HP Delta" />
+      <input type="number" step="1" class="hp-delta-input header-item m-compact m-bold" data-change-action="applyDeltaHP" placeholder="±Amt" title="Enter heal amount or -damage (e.g. 5 to heal, -5 for damage)" aria-label="HP Delta" />
     </div>
 
     <!-- Current & Max HP with Direct Edit. A label, so a tap anywhere on the pill focuses the (smaller) input -->
-    <label class="hp-direct-group header-item hp-{{hp.state}} m-compact m-flex-row m-align-center m-justify-center m-gap-4 m-min-w-0">
-      <span class="hp-label m-text-sm m-bold m-color-success">HP</span>
+    <label class="hp-direct-group header-item hp-{{hp.state}} m-compact {{#if shield.hp.max}}m-flex-col{{else}}m-flex-row m-gap-4{{/if}} m-align-center m-justify-center m-min-w-0">
+      <span class="hp-label {{#if shield.hp.max}}m-text-xs{{else}}m-text-sm{{/if}} m-bold m-color-success">HP</span>
       <div class="m-flex-row m-align-center m-gap-2">
-        <input type="text" class="hp-current-input m-pill-input m-bold" data-change-action="setDirectHP" value="{{hp.value}}" title="Current HP (type number to set, or +/- to change)" aria-label="Current HP" />
+        <input type="number" step="1" class="hp-current-input m-pill-input m-bold" data-change-action="setDirectHP" value="{{hp.value}}" title="Current HP (type a number to set it, or -5 to take 5 off)" aria-label="Current HP" />
         <span class="hp-slash m-text-xl m-bold m-color-faint">/</span>
         <span class="hp-max-value m-text-full m-bold m-color-soft" title="Max HP">{{hp.max}}</span>
       </div>
     </label>
 
     <!-- Temp HP with Direct Edit, a label like the HP pill -->
-    <label class="temp-hp-direct-group header-item m-compact m-flex-row m-align-center m-justify-center m-gap-4 m-min-w-0">
-      <span class="temp-hp-label m-text-sm m-bold">TEMP</span>
+    <label class="temp-hp-direct-group header-item m-compact {{#if shield.hp.max}}m-flex-col{{else}}m-flex-row m-gap-4{{/if}} m-align-center m-justify-center m-min-w-0">
+      <span class="temp-hp-label {{#if shield.hp.max}}m-text-xs{{else}}m-text-sm{{/if}} m-bold">TEMP</span>
       <div class="m-flex-row m-align-center">
-        <input type="text" class="temp-hp-current-input m-pill-input m-bold" data-change-action="setDirectTempHP" value="{{hp.temp}}" title="Temp HP (type number to set, or +/- to change)" aria-label="Temporary HP" />
+        <input type="number" step="1" class="temp-hp-current-input m-pill-input m-bold" data-change-action="setDirectTempHP" value="{{hp.temp}}" title="Temp HP (type a number to set it, or -5 to take 5 off)" aria-label="Temporary HP" />
       </div>
     </label>
 
@@ -150,14 +152,15 @@
       </span>
     </div>
     {{/if}}
-  </div>
 
-  <!-- Row 3: Defenses, Saves & Perception/Initiative Pill Strip -->
-  <div class="header-defenses-saves-row m-flex-row m-align-center m-justify-between m-gap-4">
+    <!-- Armor Class, last in the row so it sits next to the shield -->
     <span class="defense-item ac-badge header-item m-compact m-inline-flex m-align-center m-justify-center m-gap-2 m-text-base m-semibold m-color-normal" title="Armor Class: {{defenses.ac.value}}">
       <strong class="m-color-info">AC</strong> {{defenses.ac.value}}
     </span>
+  </div>
 
+  <!-- Row 3: Saves, Perception & Initiative Pill Strip -->
+  <div class="header-defenses-saves-row m-flex-row m-align-center m-justify-between m-gap-4">
     <button type="button" class="save-item header-item m-compact m-flex-row m-align-center m-justify-center m-text-base m-semibold m-color-normal" data-action="rollSave" data-save="fortitude" title="Roll Fortitude Save (+{{defenses.fortitude.mod}})">
       <strong class="m-color-success">Fort</strong> +{{defenses.fortitude.mod}}
     </button>
@@ -168,17 +171,19 @@
       <strong class="m-color-success">Will</strong> +{{defenses.will.mod}}
     </button>
 
-    <div class="perc-init-dropdown-wrapper m-flex-row m-min-w-0">
-      <select class="perception-init-select header-item m-compact m-truncate m-text-base m-semibold m-color-normal {{#if combat.active}}{{#if combat.hasRolled}}combat-rolled{{else}}combat-active{{/if}}{{/if}}" data-change-action="rollPerceptionOrInitiative" title="Roll Perception Check or Initiative" aria-label="Roll Perception or Initiative">
-        <option value="" selected disabled>
-          {{#if combat.active}}
-            {{#if combat.hasRolled}}⚔️ {{combat.initiative}}{{else}}⚔️ Init{{/if}}
-          {{else}}
-            👁️ +{{defenses.perception.mod}}
-          {{/if}}
-        </option>
-        <option value="perception">👁️ Perception (+{{defenses.perception.mod}})</option>
-        <option value="initiative">⚔️ Initiative ({{#if combat.hasRolled}}{{combat.initiative}}{{else}}+{{initiative.mod}}{{/if}})</option>
+    <button type="button" class="save-item perception-item header-item m-compact m-flex-row m-align-center m-justify-center m-text-base m-semibold m-color-normal" data-action="rollPerception" title="Roll Perception Check (+{{defenses.perception.mod}})" aria-label="Roll Perception">
+      👁️+{{defenses.perception.mod}}
+    </button>
+
+    {{!-- Initiative: pick the statistic to roll it with. The first option is the closed label, the others roll
+          right away; "Other" opens a dialog with all skills (initiative-handlers.js). --}}
+    <div class="initiative-dropdown-wrapper m-flex-row m-min-w-0">
+      <select class="initiative-select header-item m-compact m-truncate m-text-base m-semibold m-color-normal {{#if combat.active}}{{#if combat.hasRolled}}combat-rolled{{else}}combat-active{{/if}}{{/if}}" data-change-action="rollInitiative" title="Roll Initiative" aria-label="Roll Initiative">
+        <option value="" selected disabled>⚔️{{#if combat.hasRolled}}{{combat.initiative}}{{else}}+{{initiative.mod}}{{/if}}</option>
+        {{#each initiative.options as |opt|}}
+        <option value="{{opt.slug}}">{{opt.label}} ({{opt.mod}})</option>
+        {{/each}}
+        <option value="other">Other skill...</option>
       </select>
     </div>
   </div>

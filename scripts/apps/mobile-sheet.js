@@ -31,7 +31,8 @@ import { onChangeCarryType } from "./sheet-helpers/carry-type.js";
 import { onSwitchSpellSubTab, onToggleRankGroup, onOpenSpellPrepPicker, prepareSlot, onUnprepareSlot, onToggleSlotExpended, onResetDailySpells, onSaveSpellPreset, onApplySpellPreset, onDeleteSpellPreset, onOpenCompendiumPicker, onAdjustSlot, onAdjustFocus, onCastSpell, onRollSpellDamage, onToggleSignatureSpell, onRemoveSpell } from "./sheet-helpers/spells-handlers.js";
 import { onMoveSpellEntry } from "./sheet-helpers/spell-entry-order-handlers.js";
 import { onCastStaffSpell, onAdjustStaffCharges, onCastItemSpell, onOpenDailies } from "./sheet-helpers/activations-handlers.js";
-import { onApplyDeltaHP, onSetDirectHP, onSetDirectTempHP, onRollPerceptionOrInitiative, onApplyDamage, onApplyHeal, onSetTempHP, onAdjustTempHP, onRollSave, onRollPerception, onRollInitiative, onSelectTarget, onToggleRollMode, onToggleEntryMethod, onToggleHeaderMenu, onToggleCanvasMode, onToggleAudioMode, onToggleFullscreen, onSwitchToDesktopView, onSwitchActor } from "./sheet-helpers/header-handlers.js";
+import { onApplyDeltaHP, onSetDirectHP, onSetDirectTempHP, onApplyDamage, onApplyHeal, onSetTempHP, onAdjustTempHP, onRollSave, onRollPerception, onSelectTarget, onToggleRollMode, onToggleEntryMethod, onToggleHeaderMenu, onToggleCanvasMode, onToggleAudioMode, onToggleFullscreen, onSwitchToDesktopView, onSwitchActor } from "./sheet-helpers/header-handlers.js";
+import { onRollInitiative } from "./sheet-helpers/initiative-handlers.js";
 import { dockChatElement, restoreChatElement, scrollChatToBottom, setupScrollBottomListener, registerChatListener, unregisterChatListener, updateChatBadge } from "./sheet-helpers/chat-handler.js";
 
 /**
@@ -60,7 +61,6 @@ export class PF2eMobileSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
       applyDeltaHP: PF2eMobileSheet._onApplyDeltaHP,
       setDirectHP: PF2eMobileSheet._onSetDirectHP,
       setDirectTempHP: PF2eMobileSheet._onSetDirectTempHP,
-      rollPerceptionOrInitiative: PF2eMobileSheet._onRollPerceptionOrInitiative,
       applyHeaderDamage: PF2eMobileSheet._onApplyDamage,
       applyHeaderHeal: PF2eMobileSheet._onApplyHeal,
       setTempHP: PF2eMobileSheet._onSetTempHP,
@@ -524,7 +524,6 @@ export class PF2eMobileSheet extends HandlebarsApplicationMixin(ActorSheetV2) {
   static async _onApplyDeltaHP(event, target) { return onApplyDeltaHP(this, event, target); }
   static async _onSetDirectHP(event, target) { return onSetDirectHP(this, event, target); }
   static async _onSetDirectTempHP(event, target) { return onSetDirectTempHP(this, event, target); }
-  static async _onRollPerceptionOrInitiative(event, target) { return onRollPerceptionOrInitiative(this, event, target); }
   static async _onApplyDamage(event, target) { return onApplyDamage(this, event, target); }
   static async _onApplyHeal(event, target) { return onApplyHeal(this, event, target); }
   static async _onSetTempHP(event, target) { return onSetTempHP(this, event, target); }

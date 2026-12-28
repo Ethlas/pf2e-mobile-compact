@@ -6,6 +6,7 @@ import { isMobileDevice, isIOSDevice, isIPhoneDevice, shouldActivateMobile, getS
 import { restoreChatElement } from "./apps/sheet-helpers/chat-handler.js";
 import { registerSpellEffectSocket, registerGmEffectUndoChatHook } from "./apps/sheet-helpers/spell-effects.js";
 import { migrateActorPropertyRunes } from "./apps/sheet-helpers/rune-handlers.js";
+import { INITIATIVE_SKILLS_SETTING, DEFAULT_INITIATIVE_SKILLS, getInitiativeSkillChoices } from "./apps/sheet-helpers/initiative-handlers.js";
 import { ensureMobileViewButton } from "./utils/view-mode.js";
 import { getTargetableToken } from "./tokens/token-adapter.js";
 import { isMobileAudioDisabled, setMobileAudioDisabled, applyMobileAudioSuppression, restoreMobileAudioPlayback, patchAudioMethods } from "./audio/mobile-audio.js";
@@ -614,6 +615,23 @@ Hooks.once("init", async () => {
       "physical": "Physical"
     },
     default: "digital"
+  });
+
+  // User Setting (stored with the Foundry user, so it follows them to every device): skills in the header's initiative dropdown, between Perception and "Other skill...".
+  // A set of skill slugs; Foundry's settings form shows it as a multi-select of pf2e's skills.
+  const { SetField, StringField } = foundry.data.fields;
+  game.settings.register("pf2e-mobile-compact", INITIATIVE_SKILLS_SETTING, {
+    name: "Initiative Dropdown Skills",
+    hint: "Skills to roll initiative with that are listed in the mobile sheet's initiative dropdown. Perception is always listed first, and \"Other skill...\" at the end offers all skills.",
+    scope: "user",
+    config: true,
+    type: new SetField(new StringField({ required: true, blank: false, choices: getInitiativeSkillChoices })),
+    default: DEFAULT_INITIATIVE_SKILLS,
+    onChange: () => {
+      for (const app of foundry.applications.instances.values()) {
+        if (app instanceof PF2eMobileSheet && app.rendered) app.render({ parts: ["header"] });
+      }
+    }
   });
 
   // Enforce core.noCanvas in memory before Foundry initializes the canvas, keeping desktop localStorage clean
