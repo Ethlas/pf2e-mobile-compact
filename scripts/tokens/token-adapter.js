@@ -737,7 +737,17 @@ export function getTargetableToken(tokenId) {
     async animate() {},
     async showFloatyText() {},
     _onApplyStatusEffect() {},
-    async drawEffects() {}
+    async drawEffects() {},
+    _onHoverIn() {},
+    _onHoverOut() {},
+    control() { return true; },
+    release() { return true; },
+    get controlled() {
+      const c = typeof canvas !== "undefined" ? canvas : null;
+      return Array.isArray(c?.tokens?.controlled)
+        ? c.tokens.controlled.some(t => t === this || t?.id === this.id)
+        : false;
+    }
   };
 
   if (!getSafeTokenObject(tokenDoc)) {

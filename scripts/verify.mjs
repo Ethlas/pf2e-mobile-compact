@@ -4586,6 +4586,10 @@ try {
 }
 
 
+// 6b. Generic Module Bridge Engine & Recipes Verification (Issue #82 / #83)
+const { runBridgeVerifications } = await import("./verify-bridge.mjs");
+await runBridgeVerifications({ logPass, logFail, logWarn });
+
 // 7. Foundry VTT AI Content Policy Compliance Audit (https://foundryvtt.com/article/ai-policy/)
 console.log("\n--- 7. Foundry VTT AI Content Policy Compliance Audit ---");
 try {
