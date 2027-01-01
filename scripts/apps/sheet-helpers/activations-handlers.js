@@ -4,6 +4,7 @@ import { resolveTargetsForSpell, isMultiTargetOrAreaSpell, promptSpontaneousSlot
 import { prepareSpellCastEffects, applySpellEffectToActors } from "./spell-effects.js";
 import { clamp } from "../../utils/sheet-utils.js";
 import { isItemSpellcastingEntry } from "./context-activations.js";
+import { dispatchBridge } from "../../bridge/module-bridge-engine.js";
 
 /**
  * Helper to resolve and persist staff charges across both pf2e-mobile-compact flags and pf2e-dailies.
@@ -133,6 +134,20 @@ export async function onCastStaffSpell(sheet, event, target) {
 
   // 1. CANTRIPS (0 charges, cast at will)
   if (rank === 0 || spell.isCantrip) {
+    const cantripBridgeRes = await dispatchBridge("spell", {
+      sheet,
+      actor,
+      spell,
+      castRank: 0,
+      sourceType: "staff",
+      entry,
+      entryId,
+      sourceItem: null,
+      event,
+      rollMode: sheet.rollMode
+    });
+    if (cantripBridgeRes?.handled) return;
+
     let targetToken = null;
     let isMultiOrArea = isMultiTargetOrAreaSpell(spell);
     const effectPrep = await prepareSpellCastEffects(sheet, spell, 0);
@@ -220,7 +235,44 @@ export async function onCastStaffSpell(sheet, event, target) {
     }
   }
 
-  // 4. TARGET & EFFECT RESOLUTION (Only prompted after passing resource & slot selection checks)
+  // 4. DELEGATE TO EXTERNAL MODULE BRIDGE IF MATCHED
+  const consumeStaffResources = async () => {
+    if (castMode === "spontaneous" && selectedSpontSlot) {
+      const curSlots = selectedSpontSlot.entry.system?.slots?.[selectedSpontSlot.slotKey]?.value ?? selectedSpontSlot.available;
+      await selectedSpontSlot.entry.update({
+        [`system.slots.${selectedSpontSlot.slotKey}.value`]: Math.max(0, curSlots - 1)
+      });
+      await setActorStaffCharges(actor, staffInfo, currentCharges - 1);
+      ui.notifications?.info?.(`Expended 1 staff charge and 1 Rank ${selectedSpontSlot.rank} slot from ${selectedSpontSlot.entryName}.`);
+      return;
+    }
+    const remaining = await setActorStaffCharges(actor, staffInfo, currentCharges - chargeCost);
+    ui.notifications?.info?.(`Expended ${chargeCost} staff charges (Remaining: ${remaining}).`);
+  };
+
+  const staffBridgeRes = await dispatchBridge("spell", {
+    sheet,
+    actor,
+    spell,
+    castRank: rank,
+    effectiveRank: selectedSpontSlot?.rank ?? rank,
+    sourceType: "staff",
+    entry,
+    entryId,
+    sourceItem: actor.items.get(staffInfo.staffId) ?? null,
+    staffOptions: {
+      staffInfo,
+      castMode,
+      chargeCost,
+      selectedSpontSlot,
+      consumeStaffResources
+    },
+    event,
+    rollMode: sheet.rollMode
+  });
+  if (staffBridgeRes?.handled) return;
+
+  // 5. TARGET & EFFECT RESOLUTION (Only prompted after passing resource & slot selection checks)
   let targetToken = null;
   const effectiveRank = selectedSpontSlot?.rank ?? rank;
   let isMultiOrArea = isMultiTargetOrAreaSpell(spell, effectiveRank);
@@ -242,7 +294,7 @@ export async function onCastStaffSpell(sheet, event, target) {
     await setTargetToken(targetToken.id);
   }
 
-  // 5. EXECUTE CAST (Directly deduct charges/slots and post spell message so pf2e-dailies never pops its own dialog)
+  // 6. EXECUTE CAST (Directly deduct charges/slots and post spell message so pf2e-dailies never pops its own dialog)
   if (castMode === "spontaneous" && selectedSpontSlot) {
     await PhysicalDiceManager.withPhysicalMode({
       title: `Cast ${spell.name} (1 Charge + Rank ${selectedSpontSlot.rank} Slot)`,
@@ -335,6 +387,25 @@ export async function onCastItemSpell(sheet, event, target) {
   const embeddedSpell = item.system?.spell ?? fallbackSpell ?? item;
   const spellName = item.system?.spell?.name ?? item.name;
   const itemSpellRank = embeddedSpell?.rank ?? embeddedSpell?.system?.level?.value;
+  const itemCategory = String(item.system?.category ?? itemType ?? "").toLowerCase();
+  const sourceType = itemCategory === "wand"
+    ? "wand"
+    : (itemCategory === "scroll" ? "scroll" : (item.type === "equipment" ? "equipment" : "item"));
+
+  const itemBridgeRes = await dispatchBridge("spell", {
+    sheet,
+    actor,
+    spell: embeddedSpell,
+    castRank: itemSpellRank,
+    sourceType,
+    entry,
+    entryId,
+    sourceItem: item,
+    event,
+    rollMode: sheet.rollMode
+  });
+  if (itemBridgeRes?.handled) return;
+
   let targetToken = null;
   let isMultiOrArea = isMultiTargetOrAreaSpell(embeddedSpell, itemSpellRank);
   const effectPrep = await prepareSpellCastEffects(sheet, embeddedSpell, itemSpellRank);

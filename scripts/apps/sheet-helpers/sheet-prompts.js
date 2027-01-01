@@ -5,6 +5,7 @@ import {
   getTokenDistanceInfo,
   syncSceneTokenPositions
 } from "../../tokens/token-adapter.js";
+import { bridgeRegistry } from "../../bridge/bridge-registry.js";
 
 /**
  * Collects all targetable tokens on the current scene, with synchronized coordinates and distances.
@@ -110,6 +111,9 @@ function isTargetStringMulti(rawTargetStr) {
  */
 export function isMultiTargetOrAreaSpell(spell, castRank) {
   if (!spell) return false;
+  if (bridgeRegistry.getDomainMetadata("spell", { spell, castRank }).allowMulti) {
+    return true;
+  }
 
   const effectiveRank = (typeof castRank === "number" && !Number.isNaN(castRank) && castRank > 0)
     ? castRank

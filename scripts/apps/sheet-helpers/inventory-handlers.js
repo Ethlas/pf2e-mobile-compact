@@ -4,6 +4,7 @@ import {
   promptWeaponSelectionForAttachment
 } from "./sheet-prompts.js";
 import { promptRuneConfiguration } from "./rune-handlers.js";
+import { dispatchBridge } from "../../bridge/module-bridge-engine.js";
 
 // The money bar's action lives with the coin logic; re-exported here so the sheet imports all Gear tab actions from one place
 export { onManageCoins } from "./currency-handlers.js";
@@ -76,6 +77,23 @@ export async function onUseConsumable(sheet, event, target) {
       ui.notifications?.info(`${sheet.actor.name} consumed ${item.name}.`);
     }
     return;
+  }
+
+  // Delegate wand/scroll consumables to any matching external module bridge recipe
+  if (category === "wand" || category === "scroll") {
+    const embeddedSpell = item.system?.spell ?? null;
+    const castRank = embeddedSpell?.system?.location?.heightenedLevel ?? item.system?.level?.value ?? 1;
+    const bridgeRes = await dispatchBridge("spell", {
+      sheet,
+      actor: sheet.actor,
+      spell: embeddedSpell,
+      castRank,
+      sourceType: category,
+      sourceItem: item,
+      event,
+      rollMode: sheet.rollMode
+    });
+    if (bridgeRes?.handled) return;
   }
 
   // Fallback for scrolls, wands, talismans, and general consumables

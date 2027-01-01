@@ -4,6 +4,7 @@ import { resolveTargetsForSpell, isMultiTargetOrAreaSpell, promptVariantSelectio
 import { prepareSpellCastEffects, applySpellEffectToActors } from "./spell-effects.js";
 import { clamp, getGlyph, parseActionCostInfo } from "../../utils/sheet-utils.js";
 import { CompendiumPickerApp } from "../compendium-picker.js";
+import { dispatchBridge } from "../../bridge/module-bridge-engine.js";
 
 /**
  * Action handler: switch active spell sub-tab (spells, preparation).
@@ -461,6 +462,23 @@ export async function onCastSpell(sheet, event, target) {
       }
     }
   }
+
+  // Delegate to any matching external module bridge recipe before built-in targeting/effects/casting
+  const bridgeRank = isCantrip ? 0 : (Number.isNaN(rank) ? (spell.rank ?? spell.system?.level?.value ?? 1) : rank);
+  const bridgeRes = await dispatchBridge("spell", {
+    sheet,
+    actor: sheet.actor,
+    spell,
+    castRank: bridgeRank,
+    sourceType: "entry",
+    entry,
+    entryId,
+    slotIndex: Number.isNaN(slotIndex) ? null : slotIndex,
+    sourceItem: null,
+    event,
+    rollMode: sheet.rollMode
+  });
+  if (bridgeRes?.handled) return;
 
   // Target & spell-effect resolution (supports ally-in-range pre-selection, Bless self/aura, and single-target buffs)
   let targetToken = null;

@@ -45,11 +45,12 @@
   - Pre-select (`mode: "select"`) sequentially with bubbling `change` dispatch and lock (`mode: "lock"`) by filtering options without disabling `<select>` (supporting `keepOption`).
   - Mobile touch sizing (`mobileStyle: true`, 44px/16px gated to active mobile clients) and cancel/close deadlock protection (`watchCancel: true`) with guaranteed `Hooks.off` cleanup.
   - Added Section 2 behavioral tests (`Bridge 2.1`–`2.5`) to `scripts/verify-bridge.mjs`.
-- [ ] **Section 3 — Generic Module Bridge Engine, Public API & Sheet Hooks**
-  - Create `scripts/bridge/module-bridge-engine.js` and `scripts/bridge/mobile-bridge-api.js`.
-  - Register master + per-recipe client settings and expose `game.modules.get("pf2e-mobile-compact").api`.
-  - Wire generic `dispatch("spell", ...)` into `spells-handlers.js`, `activations-handlers.js`, `inventory-handlers.js`, and `sheet-prompts.js`.
-  - Add mock third-party `module-api` recipe tests (Issue #83 pattern) to `scripts/verify-bridge.mjs`.
+- [x] **Section 3 — Generic Module Bridge Engine, Public API & Sheet Hooks**
+  - Created `scripts/bridge/bridge-registry.js` (pure registry + master `enableExternalSpellBridges` & per-recipe client settings; zero circular imports with `sheet-helpers`).
+  - Created `scripts/bridge/module-bridge-engine.js` (`resolveTargetsForBridge`, `runExternalWorkflow`, `invokeModuleApi`, `invokeMacro`, `runBridgeRecipe`, `dispatchBridge`).
+  - Created `scripts/bridge/mobile-bridge-api.js` exposing `game.modules.get("pf2e-mobile-compact").api` and firing `pf2eMobileCompact.registerBridges` on `ready`.
+  - Wired generic `dispatchBridge("spell", ...)` into `spells-handlers.js`, `activations-handlers.js` (`onCastStaffSpell`, `onCastItemSpell`), `inventory-handlers.js` (`onUseConsumable`), `sheet-prompts.js` (`isMultiTargetOrAreaSpell`), and `pf2e-mobile.js`.
+  - Added Section 3 behavioral tests (`Bridge 3.1`–`3.5`) to `scripts/verify-bridge.mjs`.
 - [ ] **Section 4 — Issue #82 Force Barrage Recipe & Specialty Wands**
   - Create `scripts/bridge/recipes/force-barrage.js` covering Prepared, Spontaneous/Signature, Innate, Focus, Wand (with overcharged fallback), Scroll, *Wand of Shardstorm* + `mani-ef`, and Staff (pure charges & 1 Charge + Spontaneous Slot proxy).
   - Surface specialty equipment wands (e.g., *Wand of Shardstorm*) in `context-activations.js`.

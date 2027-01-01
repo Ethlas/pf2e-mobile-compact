@@ -753,4 +753,490 @@ export async function runBridgeVerifications({ logPass, logFail }) {
     globalThis.window = prevWindow2;
     globalThis.game = prevGame2;
   }
+
+  // --- Section 3: Generic Module Bridge Engine, Public API & Sheet Hooks ---
+  console.log("\n--- 6b. Module Bridge Verification Suite (Section 3: Bridge Engine & Sheet Hooks) ---");
+  const prevHooks3 = globalThis.Hooks;
+  const prevGame3 = globalThis.game;
+  const prevCanvas3 = globalThis.canvas;
+  const prevConfig3 = globalThis.CONFIG;
+  const prevUi3 = globalThis.ui;
+  const prevLocalStorage3 = globalThis.localStorage;
+  const registeredTestIds = [];
+
+  try {
+    const {
+      MODULE_ID,
+      MASTER_BRIDGE_SETTING,
+      bridgeRegistry
+    } = await import("./bridge/bridge-registry.js");
+    const {
+      initializeMobileBridgeApi,
+      notifyBridgeHook
+    } = await import("./bridge/mobile-bridge-api.js");
+    const { dispatchBridge } = await import("./bridge/module-bridge-engine.js");
+    const { PhysicalDiceManager } = await import("./rolls/physical-dice-interceptor.js");
+    const { isMultiTargetOrAreaSpell } = await import("./apps/sheet-helpers/sheet-prompts.js");
+    const { onCastSpell } = await import("./apps/sheet-helpers/spells-handlers.js");
+    const { onCastStaffSpell, onCastItemSpell } = await import("./apps/sheet-helpers/activations-handlers.js");
+    const { onUseConsumable } = await import("./apps/sheet-helpers/inventory-handlers.js");
+
+    // Mock settings store supporting register(), get(), and settings.has()
+    const settingsValues = new Map();
+    const settingsMeta = new Map();
+    const mockSettings = {
+      settings: settingsMeta,
+      register(ns, key, cfg) {
+        const full = `${ns}.${key}`;
+        settingsMeta.set(full, cfg);
+        if (!settingsValues.has(full)) settingsValues.set(full, cfg.default);
+      },
+      get(ns, key) {
+        const full = `${ns}.${key}`;
+        if (settingsValues.has(full)) return settingsValues.get(full);
+        return settingsMeta.get(full)?.default;
+      },
+      set(ns, key, val) {
+        settingsValues.set(`${ns}.${key}`, val);
+      }
+    };
+
+    // Mock Hooks hub supporting on, off, callAll, and async call
+    const hookMap3 = new Map();
+    let nextId3 = 1;
+    globalThis.Hooks = {
+      on(name, fn) {
+        const id = nextId3++;
+        const list = hookMap3.get(name) ?? [];
+        list.push({ id, fn });
+        hookMap3.set(name, list);
+        return id;
+      },
+      off(name, ref) {
+        const list = hookMap3.get(name);
+        if (!list) return;
+        hookMap3.set(name, list.filter(e => e.id !== ref && e.fn !== ref));
+      },
+      callAll(name, ...args) {
+        for (const e of [...(hookMap3.get(name) ?? [])]) {
+          e.fn(...args);
+        }
+      },
+      async call(name, ...args) {
+        for (const e of [...(hookMap3.get(name) ?? [])]) {
+          await e.fn(...args);
+        }
+      }
+    };
+
+    const notifications = [];
+    globalThis.ui = {
+      notifications: {
+        info: (m) => notifications.push({ level: "info", m }),
+        warn: (m) => notifications.push({ level: "warn", m }),
+        error: (m) => notifications.push({ level: "error", m })
+      }
+    };
+
+    // Build scene + two targets for multi-target & headless tests
+    const mkTok = (id, name, actor) => ({
+      id,
+      _id: id,
+      name,
+      actorId: actor.id,
+      actor,
+      x: 100,
+      y: 100,
+      elevation: 0,
+      width: 1,
+      height: 1,
+      displayName: 50,
+      uuid: `Scene.s3.Token.${id}`,
+      texture: { src: "icons/svg/mystery-man.svg" },
+      _source: { x: 100, y: 100, elevation: 0, width: 1, height: 1 },
+      parent: null
+    });
+    const casterActor3 = {
+      id: "c3",
+      name: "Lyra",
+      level: 5,
+      system: { resources: { focus: { value: 2, max: 2 } } },
+      getActiveTokens: () => [],
+      getFlag: () => null,
+      setFlag: async () => {},
+      update: async () => {}
+    };
+    const e1Actor = { id: "e1", name: "Goblin A", hasPlayerOwner: false, isOwner: false };
+    const e2Actor = { id: "e2", name: "Goblin B", hasPlayerOwner: false, isOwner: false };
+    const cTok = mkTok("tc3", "Lyra", casterActor3);
+    const e1Tok = mkTok("te1", "Goblin A", e1Actor);
+    const e2Tok = mkTok("te2", "Goblin B", e2Actor);
+    const s3Tokens = [cTok, e1Tok, e2Tok];
+    const scene3 = {
+      id: "s3",
+      grid: { size: 100, distance: 5 },
+      tokens: {
+        contents: s3Tokens,
+        get: (id) => s3Tokens.find(t => t.id === id) ?? null,
+        [Symbol.iterator]: function* () { yield* s3Tokens; }
+      }
+    };
+    cTok.parent = scene3;
+    e1Tok.parent = scene3;
+    e2Tok.parent = scene3;
+
+    const targets3 = new Set();
+    Object.defineProperty(targets3, "ids", {
+      get() { return Array.from(this).map(t => t.id); },
+      configurable: true
+    });
+
+    const mobileMod = { id: MODULE_ID, active: true };
+    let bardPhysicalSeen = false;
+    const bardDomSelect = {
+      tagName: "SELECT",
+      type: "select-one",
+      name: "compositions",
+      value: "dirge-of-doom",
+      disabled: false,
+      dataset: {},
+      style: {},
+      classList: { add: () => {}, remove: () => {}, contains: () => false },
+      options: [
+        { value: "courageous-anthem", textContent: "Courageous Anthem", selected: false },
+        { value: "dirge-of-doom", textContent: "Dirge of Doom", selected: true }
+      ],
+      querySelectorAll(s) { return s === "option" ? this.options : []; },
+      addEventListener() {},
+      dispatchEvent() { return true; }
+    };
+    const bardApp3 = {
+      id: "pf2e-bard-helper",
+      title: "Bard Helper",
+      element: {
+        id: "pf2e-bard-helper",
+        classList: { add: () => {}, remove: () => {}, contains: () => false },
+        dataset: {},
+        style: {},
+        matches: (s) => s === "#pf2e-bard-helper",
+        querySelector: (s) => (s === 'select[name="compositions"]' ? bardDomSelect : null),
+        querySelectorAll: (s) => (s === "select" ? [bardDomSelect] : []),
+        addEventListener: () => {}
+      }
+    };
+    let bardCalls = 0;
+    const mockBardModule = {
+      active: true,
+      api: {
+        async entrypoint() {
+          bardCalls++;
+          bardPhysicalSeen = Boolean(PhysicalDiceManager.activeContext?.isPhysical);
+          await globalThis.Hooks.call("renderApplicationV2", bardApp3, bardApp3.element);
+          return "bard-ok";
+        }
+      }
+    };
+    let macroExecCalls = [];
+    const mockMacro = {
+      id: "m-fb-3",
+      name: "Mock Multi Macro",
+      async execute(scope) {
+        macroExecCalls.push({
+          actorId: scope?.actor?.id,
+          tokenId: scope?.token?.id,
+          targetIds: [...(globalThis.game?.user?.targets?.ids ?? [])]
+        });
+        return "macro-ok";
+      }
+    };
+
+    globalThis.localStorage = { getItem: () => "true", setItem: () => {}, removeItem: () => {} };
+    globalThis.CONFIG = { Canvas: { disabled: true } };
+    globalThis.canvas = { ready: false, scene: scene3, tokens: { _isSafeTokensShim: true, controlled: [], placeables: [], get: () => null } };
+    globalThis.game = {
+      ready: true,
+      settings: mockSettings,
+      user: { id: "u3", targets: targets3, broadcastActivity: () => {} },
+      scenes: { current: scene3, viewed: scene3, active: scene3 },
+      modules: new Map([
+        [MODULE_ID, mobileMod],
+        ["mock-bard", mockBardModule],
+        ["mock-wb", { active: true }]
+      ]),
+      macros: { contents: [mockMacro] },
+      packs: new Map()
+    };
+
+    // 3.1 Public API & registerBridges hook
+    const api = initializeMobileBridgeApi();
+    let hookFiredWithApi = false;
+    globalThis.Hooks.on("pf2eMobileCompact.registerBridges", (receivedApi) => {
+      hookFiredWithApi = receivedApi === api;
+      receivedApi.registerBridge({
+        id: "mock-3p.bard",
+        domain: "spell",
+        moduleId: "mock-bard",
+        priority: 100,
+        setting: { key: "bridgeMockBard", name: "Mock Bard Bridge", default: true },
+        match: { spellSlugs: ["courageous-anthem"] },
+        targeting: { mode: "preserve" },
+        canvasRequirement: "live-polygons",
+        onCanvasUnavailable: "warn-and-fallback",
+        physicalDice: true,
+        invoke: { type: "module-api", path: "api.entrypoint" },
+        dialogRules: [{
+          match: { appId: "pf2e-bard-helper" },
+          fields: [{ selector: 'select[name="compositions"]', value: "courageous-anthem", mode: "select" }]
+        }]
+      });
+      registeredTestIds.push("mock-3p.bard");
+    });
+    notifyBridgeHook();
+
+    if (
+      mobileMod.api !== api
+      || api.version !== "1.0.0"
+      || !hookFiredWithApi
+      || !settingsMeta.has(`${MODULE_ID}.${MASTER_BRIDGE_SETTING}`)
+      || !settingsMeta.has(`${MODULE_ID}.bridgeMockBard`)
+      || !api.getBridges("spell").some(r => r.id === "mock-3p.bard")
+    ) {
+      logFail("[Bridge 3.1] Public API attachment, registerBridges hook, or settings registration failed.");
+    } else {
+      logPass("[Bridge 3.1] Public API attaches to module.api, fires registerBridges hook, and registers master + per-recipe client settings.");
+    }
+
+    // 3.2 User settings & priority dispatch + fallthrough
+    const priorityTrace = [];
+    api.registerBridge({
+      id: "mock-3p.high-decline",
+      domain: "spell",
+      priority: 200,
+      match: { spellSlugs: ["priority-test"] },
+      invoke: { type: "custom", fn: () => { priorityTrace.push("high"); return null; } }
+    });
+    api.registerBridge({
+      id: "mock-3p.low-accept",
+      domain: "spell",
+      priority: 50,
+      match: { spellSlugs: ["priority-test"] },
+      invoke: { type: "custom", fn: () => { priorityTrace.push("low"); return "won"; } }
+    });
+    registeredTestIds.push("mock-3p.high-decline", "mock-3p.low-accept");
+
+    mockSettings.set(MODULE_ID, MASTER_BRIDGE_SETTING, false);
+    const masterOffRes = await dispatchBridge("spell", { spell: { slug: "priority-test" }, actor: casterActor3 });
+    mockSettings.set(MODULE_ID, MASTER_BRIDGE_SETTING, true);
+
+    mockSettings.set(MODULE_ID, "bridgeMockBard", false);
+    const perRecipeOffRes = await dispatchBridge("spell", { spell: { slug: "courageous-anthem" }, actor: casterActor3 });
+    mockSettings.set(MODULE_ID, "bridgeMockBard", true);
+
+    const prioRes = await dispatchBridge("spell", { spell: { slug: "priority-test" }, actor: casterActor3 });
+    // Also test a higher priority recipe returning { handled: false } via missing API falls through to lower priority
+    api.registerBridge({
+      id: "mock-3p.high-missing-api",
+      domain: "spell",
+      moduleId: "mock-bard",
+      priority: 300,
+      match: { spellSlugs: ["priority-test"] },
+      invoke: { type: "module-api", path: "api.nonexistent" }
+    });
+    registeredTestIds.push("mock-3p.high-missing-api");
+    const fallthroughRes = await dispatchBridge("spell", { spell: { slug: "priority-test" }, actor: casterActor3 });
+
+    if (
+      masterOffRes.handled
+      || perRecipeOffRes.handled
+      || prioRes.recipeId !== "mock-3p.high-decline"
+      || fallthroughRes.recipeId !== "mock-3p.high-decline"
+      || !priorityTrace.includes("high")
+    ) {
+      logFail(`[Bridge 3.2] Settings/priority dispatch failed: masterOff=${masterOffRes.handled}, perOff=${perRecipeOffRes.handled}, prio=${prioRes.recipeId}, fall=${fallthroughRes.recipeId}`);
+    } else {
+      logPass("[Bridge 3.2] Master & per-recipe client toggles disable bridges cleanly; priority ordering and unhandled fallthrough verified.");
+    }
+
+    // 3.3 Generic invokeModuleApi recipe (Issue #83 pattern: live-polygons vs headless fallback)
+    const renderedParts3 = [];
+    const sheet3 = {
+      actor: casterActor3,
+      rollMode: "physical",
+      render: (opts) => renderedParts3.push(opts?.parts)
+    };
+    notifications.length = 0;
+    const bardHeadlessRes = await dispatchBridge("spell", {
+      sheet: sheet3,
+      actor: casterActor3,
+      spell: { slug: "courageous-anthem", name: "Courageous Anthem" },
+      castRank: 1,
+      sourceType: "entry"
+    });
+    const warnedOnFallback = notifications.some(n => n.level === "info");
+
+    globalThis.CONFIG = { Canvas: { disabled: false, polygonBackends: { sight: {}, sound: {} } } };
+    globalThis.canvas = {
+      ready: true,
+      scene: scene3,
+      tokens: { controlled: [], placeables: [], get: () => null, releaseAll: () => {} }
+    };
+    const bardLiveRes = await dispatchBridge("spell", {
+      sheet: sheet3,
+      actor: casterActor3,
+      spell: { slug: "courageous-anthem", name: "Courageous Anthem" },
+      castRank: 1,
+      sourceType: "entry"
+    });
+
+    if (
+      bardHeadlessRes.handled
+      || bardHeadlessRes.reason !== "canvas-unavailable"
+      || !warnedOnFallback
+      || !bardLiveRes.handled
+      || bardLiveRes.cancelled
+      || bardCalls !== 1
+      || !bardPhysicalSeen
+      || bardDomSelect.value !== "courageous-anthem"
+      || renderedParts3.length === 0
+    ) {
+      logFail(`[Bridge 3.3] invokeModuleApi (#83 pattern) failed: headless=${JSON.stringify(bardHeadlessRes)}, warned=${warnedOnFallback}, live=${JSON.stringify(bardLiveRes)}, calls=${bardCalls}, phys=${bardPhysicalSeen}, sel=${bardDomSelect.value}`);
+    } else {
+      logPass("[Bridge 3.3] Generic invokeModuleApi (#83 pattern) falls back with warning when headless, and runs with Physical Dice + dialog pre-select + sheet refresh on live canvas.");
+    }
+
+    // 3.4 Generic invokeMacro & multi-target preservation (headless-ok)
+    globalThis.localStorage = { getItem: () => "true", setItem: () => {}, removeItem: () => {} };
+    globalThis.CONFIG = { Canvas: { disabled: true } };
+    globalThis.canvas = { ready: false, scene: scene3, tokens: { _isSafeTokensShim: true, controlled: [], placeables: [], get: () => null } };
+
+    api.registerBridge({
+      id: "mock-3p.macro-multi",
+      domain: "spell",
+      moduleId: "mock-wb",
+      priority: 120,
+      setting: { key: "bridgeMockMacro", name: "Mock Macro Bridge", default: true },
+      match: { spellSlugs: ["mock-barrage"] },
+      targeting: { mode: "multi", minTargets: 1 },
+      canvasRequirement: "headless-ok",
+      physicalDice: true,
+      invoke: {
+        type: "macro",
+        macroName: "Mock Multi Macro",
+        worldFirst: true
+      }
+    });
+    registeredTestIds.push("mock-3p.macro-multi");
+
+    const multiSpell = {
+      id: "sp-mb",
+      slug: "mock-barrage",
+      name: "Mock Barrage",
+      rank: 3,
+      system: { level: { value: 3 }, target: { value: "1 creature" }, traits: { value: [] } }
+    };
+    const isMultiByBridge = isMultiTargetOrAreaSpell(multiSpell, 3);
+    targets3.clear();
+    targets3.add(e1Tok);
+    targets3.add(e2Tok);
+
+    const macroRes = await dispatchBridge("spell", {
+      sheet: sheet3,
+      actor: casterActor3,
+      spell: multiSpell,
+      castRank: 3,
+      sourceType: "entry"
+    });
+    const lastMacroCall = macroExecCalls.at(-1);
+
+    if (
+      !isMultiByBridge
+      || !macroRes.handled
+      || macroRes.cancelled
+      || lastMacroCall?.actorId !== "c3"
+      || lastMacroCall?.tokenId !== "tc3"
+      || lastMacroCall?.targetIds?.length !== 2
+    ) {
+      logFail(`[Bridge 3.4] invokeMacro multi-target failed: isMulti=${isMultiByBridge}, res=${JSON.stringify(macroRes)}, call=${JSON.stringify(lastMacroCall)}`);
+    } else {
+      logPass("[Bridge 3.4] Generic invokeMacro marks spell multi-target via metadata, preserves 2 targets, and runs headlessly with bound token.");
+    }
+
+    // 3.5 Sheet Handler Integration (onCastSpell, onCastStaffSpell, onCastItemSpell, onUseConsumable)
+    let entryCastCount = 0;
+    let itemConsumeCount = 0;
+    let staffFlagUpdates = 0;
+    casterActor3.setFlag = async () => { staffFlagUpdates++; };
+
+    const mockEntry3 = {
+      id: "entry-3",
+      isSpontaneous: true,
+      system: { prepared: { value: "spontaneous" }, slots: { slot3: { value: 2, max: 2 } } },
+      spells: { get: () => multiSpell, contents: [multiSpell] },
+      cast: async () => { entryCastCount++; }
+    };
+    const wandItem3 = {
+      id: "wand-3",
+      name: "Wand of Mock Barrage",
+      type: "consumable",
+      system: {
+        category: "wand",
+        level: { value: 3 },
+        uses: { value: 1, max: 1 },
+        traits: { value: ["wand"] },
+        spell: { ...multiSpell, system: { ...multiSpell.system, slug: "mock-barrage", location: { heightenedLevel: 3 } } }
+      },
+      consume: async () => { itemConsumeCount++; }
+    };
+    casterActor3.spellcasting = {
+      get: (id) => (id === "entry-3" ? mockEntry3 : null),
+      collections: { get: () => null },
+      contents: [mockEntry3]
+    };
+    casterActor3.items = {
+      get: (id) => (id === "sp-mb" ? multiSpell : id === "wand-3" ? wandItem3 : null),
+      find: () => null,
+      contents: [multiSpell, wandItem3]
+    };
+
+    const classListNoDisabled = { contains: () => false };
+    const mkBtn = (dataset) => ({ dataset, closest: () => ({ classList: classListNoDisabled, getAttribute: () => "" }) });
+    const beforeCalls = macroExecCalls.length;
+
+    await onCastSpell(sheet3, {}, mkBtn({ itemId: "sp-mb", entryId: "entry-3", rank: "3" }));
+    await onCastStaffSpell(sheet3, {}, mkBtn({ itemId: "sp-mb", entryId: "entry-3", rank: "3", chargeCost: "3", castMode: "charges", staffId: "staff" }));
+    await onCastItemSpell(sheet3, {}, mkBtn({ itemId: "wand-3", itemType: "wand", entryId: "wand-3-casting" }));
+    await onUseConsumable(sheet3, {}, mkBtn({ itemId: "wand-3" }));
+
+    const interceptedCount = macroExecCalls.length - beforeCalls;
+    const zeroDoubleSpend = entryCastCount === 0 && itemConsumeCount === 0 && staffFlagUpdates === 0;
+
+    // Now disable per-recipe toggle and confirm clean fallback to native casting
+    // Narrow to 1 target so single-target native fallback fast-paths without opening the target picker dialog
+    targets3.clear();
+    targets3.add(e1Tok);
+    mockSettings.set(MODULE_ID, "bridgeMockMacro", false);
+    await onCastSpell(sheet3, {}, mkBtn({ itemId: "sp-mb", entryId: "entry-3", rank: "3" }));
+    await onCastItemSpell(sheet3, {}, mkBtn({ itemId: "wand-3", itemType: "wand", entryId: "wand-3-casting" }));
+    await onUseConsumable(sheet3, {}, mkBtn({ itemId: "wand-3" }));
+    const fallbackOk = entryCastCount === 1 && itemConsumeCount === 2;
+
+    if (interceptedCount !== 4 || !zeroDoubleSpend || !fallbackOk) {
+      logFail(`[Bridge 3.5] Sheet handler integration failed: intercepted=${interceptedCount}/4, zeroDouble=${zeroDoubleSpend} (entry=${entryCastCount}, item=${itemConsumeCount}, staff=${staffFlagUpdates}), fallbackOk=${fallbackOk}`);
+    } else {
+      logPass("[Bridge 3.5] All 4 sheet handlers (onCastSpell, onCastStaffSpell, onCastItemSpell, onUseConsumable) delegate with zero double expenditure and fall back cleanly when disabled.");
+    }
+  } catch (err) {
+    logFail(`Bridge engine verification threw an error: ${err.stack || err.message}`);
+  } finally {
+    const { bridgeRegistry } = await import("./bridge/bridge-registry.js");
+    for (const id of registeredTestIds) {
+      bridgeRegistry.unregister(id);
+    }
+    globalThis.Hooks = prevHooks3;
+    globalThis.game = prevGame3;
+    globalThis.canvas = prevCanvas3;
+    globalThis.CONFIG = prevConfig3;
+    globalThis.ui = prevUi3;
+    globalThis.localStorage = prevLocalStorage3;
+  }
 }

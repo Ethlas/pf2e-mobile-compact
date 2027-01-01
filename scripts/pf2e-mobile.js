@@ -5,6 +5,7 @@ import { PF2eMobileSheet } from "./apps/mobile-sheet.js";
 import { isMobileDevice, isIOSDevice, isIPhoneDevice, shouldActivateMobile, getStoredRollMode, ensureSafeCanvasTokens, isMobileCanvasDisabled, setMobileCanvasDisabled, isCanvasSettingReloadSuppressed, applyMobileCanvasState as optimizeCanvasForMobile } from "./utils/sheet-utils.js";
 import { restoreChatElement } from "./apps/sheet-helpers/chat-handler.js";
 import { registerSpellEffectSocket, registerGmEffectUndoChatHook } from "./apps/sheet-helpers/spell-effects.js";
+import { initializeMobileBridgeApi, notifyBridgeHook } from "./bridge/mobile-bridge-api.js";
 import { migrateActorPropertyRunes } from "./apps/sheet-helpers/rune-handlers.js";
 import { ensureMobileViewButton } from "./utils/view-mode.js";
 import { getTargetableToken } from "./tokens/token-adapter.js";
@@ -616,6 +617,9 @@ Hooks.once("init", async () => {
     default: "digital"
   });
 
+  // Register external module bridge settings and expose game.modules.get("pf2e-mobile-compact").api
+  initializeMobileBridgeApi();
+
   // Enforce core.noCanvas in memory before Foundry initializes the canvas, keeping desktop localStorage clean
   patchCoreNoCanvasSetting();
 
@@ -933,6 +937,7 @@ Hooks.once("ready", async () => {
   syncStylesheetState();
   registerSpellEffectSocket();
   registerGmEffectUndoChatHook();
+  notifyBridgeHook();
 
   if (shouldActivateMobile()) {
     initMobileUI();
