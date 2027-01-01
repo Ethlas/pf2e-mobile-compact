@@ -40,11 +40,11 @@
   - Created `scripts/verify-bridge.mjs` (no top-level side effects) and wired into `scripts/verify.mjs` before Section 7.
   - Created this progress tracker (`docs/issues/issue-82-module-bridge-api.md`).
   - Verified with `node scripts/verify.mjs` (0 errors, 0 warnings; Bridge 1.1–1.5 all passed).
-- [ ] **Section 2 — Declarative Dialog Rule Engine (`scripts/bridge/dialog-bridge.js`)**
-  - Match dialogs by `appId`, exact `title`, `RegExp` `title`, or CSS `selector`.
-  - Pre-select (`mode: "select"`) with bubbling `change` dispatch and lock (`mode: "lock"`) without disabling `<select>`.
-  - Mobile touch sizing (`mobileStyle: true`) and cancel/close deadlock protection (`watchCancel: true`).
-  - Add Section 2 tests to `scripts/verify-bridge.mjs`.
+- [x] **Section 2 — Declarative Dialog Rule Engine (`scripts/bridge/dialog-bridge.js`)**
+  - Match dialogs by `appId`, exact `title`, `RegExp` `title`, CSS `selector`, or predicate with per-`(rule, app)` deduplication.
+  - Pre-select (`mode: "select"`) sequentially with bubbling `change` dispatch and lock (`mode: "lock"`) by filtering options without disabling `<select>` (supporting `keepOption`).
+  - Mobile touch sizing (`mobileStyle: true`, 44px/16px gated to active mobile clients) and cancel/close deadlock protection (`watchCancel: true`) with guaranteed `Hooks.off` cleanup.
+  - Added Section 2 behavioral tests (`Bridge 2.1`–`2.5`) to `scripts/verify-bridge.mjs`.
 - [ ] **Section 3 — Generic Module Bridge Engine, Public API & Sheet Hooks**
   - Create `scripts/bridge/module-bridge-engine.js` and `scripts/bridge/mobile-bridge-api.js`.
   - Register master + per-recipe client settings and expose `game.modules.get("pf2e-mobile-compact").api`.

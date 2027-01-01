@@ -352,4 +352,405 @@ export async function runBridgeVerifications({ logPass, logFail }) {
     globalThis.window = prevWindow;
     globalThis.localStorage = prevLocalStorage;
   }
+
+  // --- Section 2: Declarative Dialog Rule Engine ---
+  console.log("\n--- 6b. Module Bridge Verification Suite (Section 2: Declarative Dialog Engine) ---");
+  const prevHooks2 = globalThis.Hooks;
+  const prevEvent2 = globalThis.Event;
+  const prevWindow2 = globalThis.window;
+  const prevGame2 = globalThis.game;
+
+  try {
+    const {
+      matchesDialogRule,
+      withDialogAutoConfigure
+    } = await import("./bridge/dialog-bridge.js");
+
+    // Lightweight mock Hooks hub that tracks active listener count to assert zero leaks
+    const hookMap = new Map();
+    let nextHookId = 1;
+    const mockHooks = {
+      on(name, fn) {
+        const id = nextHookId++;
+        const list = hookMap.get(name) ?? [];
+        list.push({ id, fn });
+        hookMap.set(name, list);
+        return id;
+      },
+      off(name, ref) {
+        const list = hookMap.get(name);
+        if (!list) return;
+        hookMap.set(name, list.filter(entry => entry.id !== ref && entry.fn !== ref));
+      },
+      async call(name, ...args) {
+        const list = [...(hookMap.get(name) ?? [])];
+        for (const entry of list) {
+          await entry.fn(...args);
+        }
+      },
+      listenerCount() {
+        let total = 0;
+        for (const list of hookMap.values()) total += list.length;
+        return total;
+      }
+    };
+    globalThis.Hooks = mockHooks;
+
+    // Minimal DOM helpers for testing dialog matching, select locking, events, and buttons
+    const makeClassList = (initial = []) => {
+      const set = new Set(initial);
+      return {
+        add: (...cls) => cls.forEach(c => set.add(c)),
+        remove: (...cls) => cls.forEach(c => set.delete(c)),
+        contains: (c) => set.has(c),
+        toArray: () => Array.from(set)
+      };
+    };
+
+    const makeEmitter = () => {
+      const listeners = new Map();
+      return {
+        addEventListener(type, fn, capture = false) {
+          const list = listeners.get(type) ?? [];
+          list.push({ fn, capture });
+          listeners.set(type, list);
+        },
+        dispatchEvent(evt) {
+          if (evt && evt.target == null) {
+            try { evt.target = this; } catch {
+              Object.defineProperty(evt, "target", { value: this, configurable: true });
+            }
+          }
+          for (const { fn } of [...(listeners.get(evt.type) ?? [])]) {
+            fn(evt);
+          }
+          return true;
+        }
+      };
+    };
+
+    const makeOption = (value, textContent, parentSelect) => ({
+      value,
+      textContent,
+      selected: false,
+      disabled: false,
+      hidden: false,
+      remove() {
+        const idx = parentSelect.options.indexOf(this);
+        if (idx !== -1) parentSelect.options.splice(idx, 1);
+      }
+    });
+
+    const makeSelect = ({ id = "", name = "", options = [] } = {}) => {
+      const emitter = makeEmitter();
+      const sel = {
+        tagName: "SELECT",
+        type: "select-one",
+        id,
+        name,
+        value: options[0]?.value ?? "",
+        disabled: false,
+        dataset: {},
+        style: {},
+        classList: makeClassList(),
+        options: [],
+        querySelectorAll(s) {
+          return s === "option" ? [...this.options] : [];
+        },
+        setOptions(defs) {
+          this.options = defs.map(d => makeOption(d.value, d.text ?? d.value, this));
+          this.value = this.options[0]?.value ?? "";
+        },
+        ...emitter
+      };
+      sel.setOptions(options);
+      return sel;
+    };
+
+    const makeButton = ({ text = "Ok", classes = [], dataset = {} } = {}) => ({
+      tagName: "BUTTON",
+      textContent: text,
+      dataset: { ...dataset },
+      style: {},
+      classList: makeClassList(classes),
+      closest(s) { return s === "button" ? this : null; },
+      matches(s) {
+        if (s === '[data-action="cancel"]') return this.dataset.action === "cancel";
+        if (s === '[data-action="close"]') return this.dataset.action === "close";
+        if (s === '[data-button="cancel"]') return this.dataset.button === "cancel";
+        if (s === '[data-button="no"]') return this.dataset.button === "no";
+        if (s === ".header-control.close") return this.classList.contains("header-control") && this.classList.contains("close");
+        if (s === ".dialog-button.cancel") return this.classList.contains("dialog-button") && this.classList.contains("cancel");
+        if (s === "button.cancel") return this.classList.contains("cancel");
+        return false;
+      }
+    });
+
+    const makeMockDialogDom = ({ id = "", title = "", selects = [], inputs = [], buttons = [] } = {}) => {
+      const emitter = makeEmitter();
+      const allBySelector = (selector) => {
+        if (selector === "select") return [...selects];
+        if (selector === "input") return [...inputs];
+        if (selector === "button") return [...buttons];
+        if (selector === "select, input, button") return [...selects, ...inputs, ...buttons];
+        if (selector === ".window-title") return title ? [{ textContent: title }] : [];
+        if (selector.startsWith("#")) return [...selects, ...inputs].filter(el => el.id === selector.slice(1));
+        const nameMatch = selector.match(/^select\[name="([^"]+)"\]$/);
+        if (nameMatch) return selects.filter(el => el.name === nameMatch[1]);
+        const idMatch = selector.match(/^select#([a-zA-Z0-9_-]+)$/);
+        if (idMatch) return selects.filter(el => el.id === idMatch[1]);
+        return [];
+      };
+      return {
+        id,
+        classList: makeClassList(["dialog"]),
+        dataset: {},
+        style: {},
+        matches(sel) {
+          return sel === `#${id}` || (sel === ".dialog" && this.classList.contains("dialog"));
+        },
+        querySelector(sel) { return allBySelector(sel)[0] ?? null; },
+        querySelectorAll(sel) { return allBySelector(sel); },
+        ...emitter
+      };
+    };
+
+    globalThis.window = { innerWidth: 390, innerHeight: 844, matchMedia: () => ({ matches: true }) };
+    globalThis.game = {
+      settings: { get: () => "always" }
+    };
+
+    // 2.1 Matching & Deduplication (renderDialogV2 + renderApplicationV2)
+    let ruleRenderHits = 0;
+    const dupDom = makeMockDialogDom({
+      id: "pf2e-bard-helper",
+      title: "Bard Helper",
+      selects: [makeSelect({ name: "compositions", options: [{ value: "dirge", text: "Dirge" }] })]
+    });
+    const dupApp = { id: "pf2e-bard-helper", title: "Bard Helper", element: dupDom };
+
+    const matchByAppId = matchesDialogRule({ appId: "pf2e-bard-helper" }, dupApp, dupDom);
+    const matchByExactTitle = matchesDialogRule({ title: "Bard Helper" }, dupApp, dupDom);
+    const matchByRegexTitle = matchesDialogRule({ title: /^Bard\s+Helper$/ }, dupApp, dupDom);
+    const matchBySelector = matchesDialogRule({ selector: 'select[name="compositions"]' }, dupApp, dupDom);
+    const matchEmpty = matchesDialogRule({}, dupApp, dupDom);
+
+    await withDialogAutoConfigure([{
+      match: { appId: "pf2e-bard-helper", title: /^Bard/, selector: 'select[name="compositions"]' },
+      onRender: () => { ruleRenderHits++; }
+    }], async () => {
+      await mockHooks.call("renderDialogV2", dupApp, dupDom);
+      await mockHooks.call("renderApplicationV2", dupApp, dupDom);
+      return "done";
+    });
+
+    if (!matchByAppId || !matchByExactTitle || !matchByRegexTitle || !matchBySelector || matchEmpty || ruleRenderHits !== 1 || mockHooks.listenerCount() !== 0) {
+      logFail(`[Bridge 2.1] Matching/dedup failed: appId=${matchByAppId}, exact=${matchByExactTitle}, regex=${matchByRegexTitle}, sel=${matchBySelector}, empty=${matchEmpty}, hits=${ruleRenderHits}, hooks=${mockHooks.listenerCount()}`);
+    } else {
+      logPass("[Bridge 2.1] Dialog matching (appId/title/RegExp/selector) and renderDialogV2/renderApplicationV2 deduplication verified.");
+    }
+
+    // 2.2 Sequential dependent pre-selection (Issue #83 Bard Helper flow)
+    const compSelect = makeSelect({
+      name: "compositions",
+      options: [
+        { value: "courageous-anthem", text: "Courageous Anthem" },
+        { value: "uplifting-overture", text: "Uplifting Overture" }
+      ]
+    });
+    const shapeSelect = makeSelect({
+      name: "spellshapes",
+      options: [{ value: "none", text: "None" }]
+    });
+    const targetSelect = makeSelect({
+      name: "singletarget",
+      options: [
+        { value: "ally-1", text: "Valeros" },
+        { value: "ally-2", text: "Seoni" }
+      ]
+    });
+    let changeEventsFired = 0;
+    compSelect.addEventListener("change", (ev) => {
+      changeEventsFired++;
+      if (ev.bubbles && compSelect.value === "uplifting-overture") {
+        shapeSelect.setOptions([
+          { value: "none", text: "None" },
+          { value: "lingering-composition", text: "Lingering Composition" }
+        ]);
+      }
+    });
+    const bardDom = makeMockDialogDom({
+      id: "pf2e-bard-helper",
+      title: "Bard Helper",
+      selects: [compSelect, shapeSelect, targetSelect]
+    });
+    const bardApp = { id: "pf2e-bard-helper", title: "Bard Helper", element: bardDom };
+
+    await withDialogAutoConfigure([{
+      match: { appId: "pf2e-bard-helper" },
+      fields: [
+        { selector: 'select[name="compositions"]', value: "uplifting-overture", mode: "select", dispatchChange: true },
+        { selector: 'select[name="spellshapes"]', value: "lingering-composition", mode: "select", dispatchChange: true },
+        { selector: 'select[name="singletarget"]', value: "ally-2", mode: "select" }
+      ]
+    }], async () => {
+      await mockHooks.call("renderApplicationV2", bardApp, bardDom);
+      return "ok";
+    });
+
+    if (
+      compSelect.value !== "uplifting-overture"
+      || shapeSelect.value !== "lingering-composition"
+      || targetSelect.value !== "ally-2"
+      || changeEventsFired !== 1
+    ) {
+      logFail(`[Bridge 2.2] Dependent pre-select failed: comp=${compSelect.value}, shape=${shapeSelect.value}, target=${targetSelect.value}, changes=${changeEventsFired}`);
+    } else {
+      logPass("[Bridge 2.2] Sequential dependent field pre-selection dispatches bubbling change events (Issue #83 Bard Helper flow).");
+    }
+
+    // 2.3 Option locking (Issue #82 Force Barrage flow) + keepOption
+    const spellSelect = makeSelect({
+      id: "0qd",
+      options: [
+        { value: "Force Barrage Rank 1 (Arcane)", text: "Force Barrage Rank 1 (Arcane)" },
+        { value: "Force Barrage Rank 3 (Arcane)", text: "Force Barrage Rank 3 (Arcane)" },
+        { value: "Wand of Shardstorm Effect", text: "Wand of Shardstorm Effect" }
+      ]
+    });
+    const fbDom = makeMockDialogDom({ title: "Force Barrage", selects: [spellSelect] });
+    const fbApp = { id: "dlg-fb", title: "Force Barrage", element: fbDom };
+
+    await withDialogAutoConfigure([{
+      match: { title: "Force Barrage" },
+      fields: [{
+        selector: "select#0qd",
+        matchOption: (opt) => opt.textContent.includes("Rank 3"),
+        mode: "lock"
+      }]
+    }], async () => {
+      await mockHooks.call("renderDialog", fbApp, fbDom);
+      return "ok";
+    });
+
+    const lockedSimulatedFormData = spellSelect.disabled ? undefined : spellSelect.value;
+
+    // keepOption test (e.g. retaining lingering Shardstorm effect option)
+    const shardSelect = makeSelect({
+      id: "0qd",
+      options: [
+        { value: "Force Barrage Rank 1 (Arcane)", text: "Force Barrage Rank 1 (Arcane)" },
+        { value: "Force Barrage Rank 3 (Arcane)", text: "Force Barrage Rank 3 (Arcane)" },
+        { value: "Wand of Shardstorm Effect", text: "Wand of Shardstorm Effect" }
+      ]
+    });
+    const shardDom = makeMockDialogDom({ title: "Force Barrage", selects: [shardSelect] });
+    const shardApp = { id: "dlg-shard", title: "Force Barrage", element: shardDom };
+
+    await withDialogAutoConfigure([{
+      match: { title: "Force Barrage" },
+      fields: [{
+        selector: "select#0qd",
+        matchOption: (opt) => opt.textContent.includes("Rank 3"),
+        keepOption: (opt) => opt.textContent.includes("Shardstorm Effect"),
+        mode: "lock"
+      }]
+    }], async () => {
+      await mockHooks.call("renderDialog", shardApp, shardDom);
+      return "ok";
+    });
+
+    if (
+      spellSelect.disabled !== false
+      || spellSelect.options.length !== 1
+      || lockedSimulatedFormData !== "Force Barrage Rank 3 (Arcane)"
+      || spellSelect.dataset.pf2eMobileLocked !== "true"
+      || !spellSelect.classList.contains("pf2e-mobile-locked-select")
+      || shardSelect.options.length !== 2
+      || shardSelect.value !== "Force Barrage Rank 3 (Arcane)"
+    ) {
+      logFail(`[Bridge 2.3] Option locking failed: disabled=${spellSelect.disabled}, opts=${spellSelect.options.length}, formVal=${lockedSimulatedFormData}, shardOpts=${shardSelect.options.length}`);
+    } else {
+      logPass("[Bridge 2.3] Option locking filters non-matching options, honors keepOption, and keeps <select> enabled for FormData/.val().");
+    }
+
+    // 2.4 Mobile touch styling (mobile active vs desktop inactive)
+    const mobileBtn = makeButton({ text: "Ok" });
+    const mobileSel = makeSelect({ id: "0qd", options: [{ value: "a", text: "A" }] });
+    const mobileDom = makeMockDialogDom({ title: "Style Mobile", selects: [mobileSel], buttons: [mobileBtn] });
+    const mobileApp = { id: "dlg-mob", title: "Style Mobile", element: mobileDom };
+    await withDialogAutoConfigure([{ match: { title: "Style Mobile" }, mobileStyle: true }], async () => {
+      await mockHooks.call("renderDialog", mobileApp, mobileDom);
+    });
+
+    globalThis.game = { settings: { get: () => "never" } };
+    globalThis.window = { innerWidth: 1440, innerHeight: 900, matchMedia: () => ({ matches: false }) };
+    const deskBtn = makeButton({ text: "Ok" });
+    const deskSel = makeSelect({ id: "0qd", options: [{ value: "a", text: "A" }] });
+    const deskDom = makeMockDialogDom({ title: "Style Desk", selects: [deskSel], buttons: [deskBtn] });
+    const deskApp = { id: "dlg-desk", title: "Style Desk", element: deskDom };
+    await withDialogAutoConfigure([{ match: { title: "Style Desk" }, mobileStyle: true }], async () => {
+      await mockHooks.call("renderDialog", deskApp, deskDom);
+    });
+
+    if (
+      !mobileDom.classList.contains("pf2e-mobile-bridged-dialog")
+      || mobileSel.style.minHeight !== "44px"
+      || mobileSel.style.fontSize !== "16px"
+      || mobileBtn.style.minHeight !== "44px"
+      || !deskDom.classList.contains("pf2e-mobile-bridged-dialog")
+      || deskSel.style.minHeight !== undefined
+      || deskBtn.style.minHeight !== undefined
+    ) {
+      logFail("[Bridge 2.4] Mobile touch styling did not gate 44px/16px sizing strictly to mobile clients.");
+    } else {
+      logPass("[Bridge 2.4] Mobile touch styling adds bridged class and applies 44px/16px sizing only when mobile mode is active.");
+    }
+
+    // 2.5 Cancel / Deadlock Protection & Zero Hook Leaks
+    const cancelDom = makeMockDialogDom({ title: "Distribute 3 Barrages" });
+    const cancelApp = { id: "dlg-cancel", title: "Distribute 3 Barrages", element: cancelDom };
+    const cancelOutcome = await withDialogAutoConfigure([{
+      match: { title: /^Distribute \d+ Barrages$/ },
+      watchCancel: true
+    }], () => new Promise(() => {
+      // Simulates Workbench quickDialog() hanging forever on X/Escape close
+      Promise.resolve().then(async () => {
+        await mockHooks.call("renderDialog", cancelApp, cancelDom);
+        await mockHooks.call("closeDialog", cancelApp);
+      });
+    }));
+
+    const okBtn = makeButton({ text: "Ok" });
+    const submitDom = makeMockDialogDom({ title: "Distribute 3 Barrages", buttons: [okBtn] });
+    const submitApp = { id: "dlg-submit", title: "Distribute 3 Barrages", element: submitDom };
+    const submitOutcome = await withDialogAutoConfigure([{
+      match: { title: /^Distribute \d+ Barrages$/ },
+      watchCancel: true
+    }], async () => {
+      await mockHooks.call("renderDialog", submitApp, submitDom);
+      submitDom.dispatchEvent({ type: "click", target: okBtn });
+      await mockHooks.call("closeDialog", submitApp);
+      return "rolled";
+    });
+
+    if (
+      !cancelOutcome.cancelled
+      || cancelOutcome.result !== null
+      || submitOutcome.cancelled
+      || submitOutcome.result !== "rolled"
+      || mockHooks.listenerCount() !== 0
+    ) {
+      logFail(`[Bridge 2.5] Cancel/submit guard failed: cancel=(${cancelOutcome.cancelled},${cancelOutcome.result}), submit=(${submitOutcome.cancelled},${submitOutcome.result}), hooks=${mockHooks.listenerCount()}`);
+    } else {
+      logPass("[Bridge 2.5] Cancel/deadlock guard settles hanging quickDialog on close, preserves Ok submission, and leaks 0 Hooks.");
+    }
+  } catch (err) {
+    logFail(`Dialog bridge verification threw an error: ${err.stack || err.message}`);
+  } finally {
+    globalThis.Hooks = prevHooks2;
+    globalThis.Event = prevEvent2;
+    globalThis.window = prevWindow2;
+    globalThis.game = prevGame2;
+  }
 }
